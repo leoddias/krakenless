@@ -215,6 +215,30 @@
 
 ## Released
 
+- **v0.19.1-alpha** (2026-12-01): published as Latest. Conflicts never strand
+  the user (ADR-0070, which supersedes ADR-0015 and ADR-0031 in part). A pull
+  whose autostash conflicts (exit 0, no MERGE_HEAD, stash kept, clean files
+  staged) gets an honest banner, a `StashConflictPanel` and the resolver labels
+  "Committed (HEAD)" / "Your uncommitted changes". **Finish** unstages all but
+  added files and drops exactly the remembered autostash (`keptAutostash`, by
+  oid, message must be "autostash"). It refuses while anything is unmerged,
+  while an operation is in progress, or when none of the stash's paths still
+  differ from HEAD. No more "A merge is in progress" or "Pull finished" for
+  this state. Data-loss fix: `readStage` treated every failure as "absent", so
+  a binary conflict saved an empty file. Absence now requires git's exact
+  sentence, and binary/non-UTF-8/too-large files get "keep one side whole"
+  (`checkout --ours/--theirs` + `add`, or `rm`, confirmed, refused on a path no
+  longer unmerged). The marker check ignores marker lines the sides already
+  had. A non-UTF-8 diff opens, with only that entry `undecodable` (no
+  hunks/serializer, no open/copy for a lossy path). Untracked files the editor
+  refuses are shown via `preview_worktree`, and a conflicted file in the diff
+  links to the resolver. Safety review: four majors found and fixed, re-check
+  SAFE. Conventions review: majors (autocrlf pin, lossy-path menu) fixed.
+  Integration test `stashconflict.integration.test.ts` runs the app's
+  functions against real git through a git-backed `invoke`. Known minor:
+  Finish's only-copy check is all-or-nothing per stash. Workflows, manifests
+  (0.19.1, URLs 200) and landing page verified. Not verified by hand: the
+  flow in the app against a real conflicted pull, and the in-app update swap.
 - **v0.19.0-alpha** (2026-11-12): published as Latest. The conflict resolver
   opens large files (ADR-0069): line matching is Myers O(ND) in linear space
   over interned lines (`views/conflicts/lineDiff.ts`), same LCS answer as the
