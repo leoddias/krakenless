@@ -46,6 +46,7 @@ import { buildPathTree, visiblePaths, type PathNode } from '../shell/pathTree';
 import { rememberConfig } from '../shell/useLayout';
 import { copyText } from '../shell/clipboard';
 import { OperationPanel } from './OperationPanel';
+import { StashConflictPanel } from './StashConflictPanel';
 import {
   buildFileMenu,
   deleteCost,
@@ -536,6 +537,7 @@ function ChangeLists({
       {operation.kind === null || operation.kind === 'merge' ? (
         <>
           {operation.kind === 'merge' && <OperationPanel />}
+          {operation.kind === null && <StashConflictPanel />}
           <CommitBox
             stagedCount={staged.length}
             hasConflicts={repoStatus.hasConflicts || conflicted.length > 0}

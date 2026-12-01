@@ -158,10 +158,14 @@ function newStartOf(hunk: Hunk, body: HunkBody, newOffset: number): number {
  * content into the wrong place in the file.
  */
 export function serializeHunks(
-  file: ParsedFileDiff,
+  file: ParsedFileDiff & { undecodable?: true },
   hunks: Hunk[],
   target: PatchTarget = 'index',
 ): string {
+  if (file.undecodable === true) {
+    // The text was decoded lossily; the patch would not be the file's bytes.
+    fail(`Cannot build a patch from the undecodable text of ${file.newPath}`);
+  }
   if (file.binary) {
     fail(`Cannot build a patch for the binary file ${file.newPath}`);
   }

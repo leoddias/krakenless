@@ -237,6 +237,14 @@ export interface ParsedFileDiff {
 
 export interface FileDiff extends ParsedFileDiff {
   side: DiffSide;
+  /**
+   * True when some of this entry's bytes were not valid UTF-8 and are shown
+   * as U+FFFD. The text is for reading only: a patch built from it would not
+   * match the blob it claims to patch, so no hunk may be staged, unstaged or
+   * discarded from it. When the path itself carries U+FFFD it names no real
+   * file, and nothing opens, reveals or copies it.
+   */
+  undecodable?: true;
 }
 
 // --- refs, remotes, stash ---------------------------------------------------

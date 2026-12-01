@@ -367,8 +367,8 @@ describe('gates', () => {
   it('blocks pull and push, but not fetch, while conflicts are unresolved', () => {
     const conflicted = gate({ hasConflicts: true });
     expect(fetchBlock(conflicted)).toBeNull();
-    expect(pullBlock(conflicted)).toMatch(/merge is in progress/);
-    expect(pushBlock(conflicted)).toMatch(/merge is in progress/);
+    expect(pullBlock(conflicted)).toMatch(/unresolved conflicts/);
+    expect(pushBlock(conflicted)).toMatch(/unresolved conflicts/);
   });
 
   it('blocks pull and push, but not fetch, on a detached HEAD', () => {
@@ -793,7 +793,7 @@ describe('forcePushBlock', () => {
     );
     expect(forcePushBlock(gate({ upstream: diverged, busy: true }))).toBe(BUSY_REASON);
     expect(forcePushBlock(gate({ upstream: diverged, hasConflicts: true }))).toMatch(
-      /merge is in progress/,
+      /unresolved conflicts/,
     );
     expect(forcePushBlock(gate({ upstream: diverged, statusState: 'error' }))).toMatch(
       /could not be read/,

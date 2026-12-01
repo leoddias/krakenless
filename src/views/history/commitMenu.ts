@@ -96,7 +96,7 @@ export interface CommitMenuContext {
 }
 
 const BUSY = 'Another git operation is already running.';
-const CONFLICTS = 'A merge is in progress with unresolved conflicts. Resolve them first.';
+const CONFLICTS = 'Some files have unresolved conflicts. Resolve them first.';
 
 /** The reason no git command may run at all, or `null`. */
 function blocked(context: CommitMenuContext): string | null {
@@ -600,7 +600,7 @@ export function buildStashMenu(
   const shared = context.busy
     ? BUSY
     : context.hasConflicts
-      ? 'A merge is in progress with unresolved conflicts. Resolve them before touching a stash.'
+      ? 'Some files have unresolved conflicts. Resolve them before touching a stash.'
       : null;
 
   return [

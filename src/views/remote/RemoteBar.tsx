@@ -252,16 +252,32 @@ export function RemoteBar(): ReactNode {
     celebrate(null);
     try {
       const result = await pullMergeCurrent(store, reason);
-      // Three answers, and `null` is the failure — the action layer returns it
-      // once it has reported the error itself. `autostash-conflicted` counts
-      // as finished: the merge landed, and what did not is the stash coming
-      // back, which the warning notice says in its own words. Calling the pull
-      // a failure there would contradict it, and the fast-forward pull has
-      // always reported that case as finished.
+      // `null` is the failure — the action layer returns it once it has
+      // reported the error itself. A conflicted stop, and an autostash that
+      // came back conflicted, set no line at all: "Pull finished" in green
+      // beside a working tree full of conflict markers is what left a user
+      // not knowing what had happened. The warning notice and the conflict
+      // panel say it, once.
       if (result === null) finish('pull-merge', false);
-      else if (result !== 'conflicted') finish('pull-merge', true);
+      else if (result === 'pulled') finish('pull-merge', true);
     } catch {
       finish('pull-merge', false);
+    } finally {
+      setRunning(null);
+    }
+  };
+
+  /** The fast-forward pull, with the same three answers as the merge-pull. */
+  const runPull = async (): Promise<void> => {
+    setRunning('pull');
+    setOutcome(null);
+    celebrate(null);
+    try {
+      const result = await pullCurrent(store);
+      if (result === null) finish('pull', false);
+      else if (result === 'pulled') finish('pull', true);
+    } catch {
+      finish('pull', false);
     } finally {
       setRunning(null);
     }
@@ -282,7 +298,7 @@ export function RemoteBar(): ReactNode {
       });
       return;
     }
-    void run('pull', () => pullCurrent(store));
+    void runPull();
   };
 
   const onPush = (): void => {

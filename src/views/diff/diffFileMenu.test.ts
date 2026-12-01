@@ -76,6 +76,21 @@ describe('buildDiffFileMenu', () => {
   });
 
   it('greys reveal and editor for a deleted file, with the reason, but still copies', () => {
+    const lossy = buildDiffFileMenu({
+      file: file({ newPath: 'caf\uFFFD.txt', undecodable: true }),
+      root: '/repo',
+    }).flat();
+    // A name that is not UTF-8 names no real file: nothing opens or copies it.
+    expect(lossy.every((item) => item.disabled !== null)).toBe(true);
+    expect(lossy[0]?.disabled).toMatch(/not valid UTF-8/);
+
+    // Content that is not UTF-8 is no reason: the editor reads the real file.
+    const content = buildDiffFileMenu({
+      file: file({ undecodable: true }),
+      root: '/repo',
+    }).flat();
+    expect(content.every((item) => item.disabled === null)).toBe(true);
+
     const menu = buildDiffFileMenu({ file: file({ kind: 'deleted' }), root: '/repo' });
     for (const id of ['reveal', 'edit']) {
       const entry = item(menu, id);

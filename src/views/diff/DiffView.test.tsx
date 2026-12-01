@@ -118,8 +118,7 @@ describe('DiffView panel states', () => {
     );
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('Diff cannot be shown safely');
-    expect(alert).toHaveTextContent(/bytes are not valid UTF-8/);
-    expect(alert).toHaveTextContent(/cannot be decoded without corrupting it/);
+    expect(alert).toHaveTextContent(/not valid UTF-8/);
     expect(alert).toHaveTextContent('stdout was not valid UTF-8');
   });
 });
@@ -261,6 +260,70 @@ describe('DiffView special file entries', () => {
     );
     expect(screen.getByText(/Conflicted file/)).toBeInTheDocument();
     expect(screen.queryByText('No changes')).not.toBeInTheDocument();
+  });
+
+  it('opens no resolver on a conflicted path whose name was decoded lossily', () => {
+    renderView((store) =>
+      store.dispatch({
+        type: 'diff/loaded',
+        files: [
+          fileDiff({
+            conflicted: true,
+            undecodable: true,
+            newPath: 'caf\uFFFD.md',
+            oldPath: 'caf\uFFFD.md',
+          }),
+        ],
+      }),
+    );
+    expect(screen.queryByRole('button', { name: /^Resolve/ })).toBeNull();
+  });
+
+  it('says a commit diff with bytes that are not UTF-8 is shown with U+FFFD', () => {
+    renderView((store) =>
+      store.dispatch({
+        type: 'diff/loaded',
+        files: [
+          fileDiff({
+            side: 'commit',
+            undecodable: true,
+            hunks: [
+              {
+                header: '@@ -1 +1 @@',
+                oldStart: 1,
+                oldLines: 1,
+                newStart: 1,
+                newLines: 1,
+                lines: [
+                  { kind: 'deleted', text: 'caf\uFFFD', oldLine: 1 },
+                  { kind: 'added', text: 'cafe', newLine: 1 },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(screen.getByText(/not valid UTF-8 and is shown with/)).toBeInTheDocument();
+  });
+
+  it('gives a conflicted file the way in to the resolver, not a dead end', () => {
+    const store = renderView((store) =>
+      store.dispatch({
+        type: 'diff/loaded',
+        files: [
+          fileDiff({
+            conflicted: true,
+            newPath: 'docs/index.md',
+            oldPath: 'docs/index.md',
+          }),
+        ],
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve docs/index.md' }));
+
+    expect(store.getState().resolving).toBe('docs/index.md');
   });
 
   it('labels a mode-only change and shows the old and new mode', () => {

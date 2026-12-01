@@ -123,7 +123,7 @@ extra configuration surface buys nothing this project needs.
 be ESLint-only, add ESLint alongside rather than switching back.
 
 ## ADR-0015 — Path encoding and git invocation defaults are decided at the runner
-**Date:** 2026-08-19 · **Status:** accepted
+**Date:** 2026-08-19 · **Status:** accepted; superseded in part by ADR-0070 — a diff is read lossily and parsed, with every entry that went through the replacement marked `undecodable` and kept from patches, editors and file paths
 **Decision:** Every git invocation is prefixed by the Rust runner with
 `--no-pager -c core.quotePath=false`, runs with a scrubbed `GIT_*` environment,
 and reports whether stdout decoded as valid UTF-8. Output that decoded lossily
@@ -569,7 +569,7 @@ rebase — reordering, squashing, `edit` — is still not built; this makes the
 
 ## ADR-0031 — Conflicts are resolved in the app, block by block, from the index
 
-**Status:** superseded in part by ADR-0069 — the diff is Myers O(ND) on a work budget and the 4000-line guard is gone; everything else stands
+**Status:** superseded in part by ADR-0069 — the diff is Myers O(ND) on a work budget and the 4000-line guard is gone — and by ADR-0070: binary, non-UTF-8 and too-large conflicts are served by keeping one side whole; everything else stands
 
 **Decision:** Clicking a conflicted file opens a full-window resolver: the two
 sides side by side, a checkbox per differing block on each side, and an Output
@@ -2173,3 +2173,58 @@ automatic merge: an unmatched line is never treated as unchanged.
 for two 50,000-line files with nothing in common). A file over the budget can
 show one large block where a perfect diff would show several. Unfolding is per
 screen and not remembered.
+
+## ADR-0070 — A conflict never strands the user: stash conflicts are a state of their own, and every file has a way out
+**Date:** 2026-12-01 · **Status:** accepted
+**Decision:** Conflicts with no operation in progress (no `MERGE_HEAD`, no
+rebase/cherry-pick/revert state) are treated as what they almost always are, a
+stash that did not go back cleanly, usually a pull's or rebase's autostash.
+The banner says so and stops pointing at controls that are not there. A
+`StashConflictPanel` sits by the commit box. The resolver calls stage 2
+"Committed (HEAD)" and stage 3 "Your uncommitted changes". When a command
+reports a conflicted autostash, the app remembers the oid of the stash git kept
+(`keptAutostash`, in memory; checked to be named "autostash"). Once nothing
+is unmerged, it offers Finish: unstage what git staged while applying it
+(`reset --quiet -- <paths>`, leaving files new to the index added, as a clean
+`stash apply` does), then drop that entry, found by oid and confirmed. Finish
+refuses, keeping the stash, while anything is unmerged, while an operation is
+in progress, and when none of the paths the stash changed differs from `HEAD`.
+That last case is a working tree reset or discarded back to clean, where the
+stash is the only copy. A commit clears the remembered oid. The toolbar says "Some files have unresolved
+conflicts" instead of "A merge is in progress", and a pull that ends this way
+gets no "Pull finished" line. Every conflicted file now has a way out in the
+resolver. A binary, a file that is not UTF-8, one too large to compare, and one
+whose sides could not be read are offered **keep one side whole**
+(`checkout --ours|--theirs` + `add`, or `rm` when that side deleted it),
+confirmed in place, and refused on a path no longer unmerged (where
+`checkout --ours` would silently write the index copy over later edits). A
+resolution is not written over such a path either, and neither side present
+means "resolved elsewhere", with no Save. `readStage` calls a side absent only
+on git's exact "not at stage" / "does not exist (neither on disk nor in the
+index)" sentence with no `error:` line, and reads lossily so a binary is
+reported as one, never as absent. The marker check ignores marker-shaped lines a merged version already
+had. A diff with a non-UTF-8 file opens, with only that file's entries marked
+`undecodable` and refused by every hunk action and the serializer; a path
+that itself went through the replacement is never opened, revealed, copied or
+resolved. An untracked
+file the editor refuses is shown through the read-only preview reader (16 MB).
+A conflicted file in the diff panel links to the resolver.
+**Why:** A pull with uncommitted work stopped in exactly this state, and the
+app had nothing for it. The banner sent the user to an empty spot, the toolbar
+claimed a merge, the bar said the pull finished, the resolver labelled their
+own work "incoming", and the stash stayed behind unexplained. They finished in
+VS Code. Separately, `readStage` swallowed every error as "absent", so a binary
+conflict produced an empty Save that wrote an empty file. Rejected: inventing a
+fake operation with Continue/Abort, because git has nothing to continue, and an
+"abort" means `reset --hard`, which is only safe if the stash really holds
+everything. Also rejected: dropping the autostash automatically once the
+conflicts are gone, since git keeps it on purpose and the user must agree.
+Also rejected: refusing non-UTF-8 diffs whole, which made one Latin-1 file hide
+every other file's diff. Also rejected: decoding binaries for the line view,
+since the written result would not be the same bytes.
+**Consequences:** The finish step is offered only in the session that saw the
+autostash conflict. After a restart the panel explains, and the stash is
+dropped from the stash list by hand. Keep-a-side is destructive to the
+marked-up file on disk (the other side stays in its commit), so it always asks.
+Lossy text is display-only everywhere, with no patch built from it and no editor
+opened on it.

@@ -40,6 +40,11 @@ const DISCARD: HunkActionSpec = {
  * so it is handled by {@link hunkActions} returning nothing at all.
  */
 export function hunkActionBlocker(file: FileDiff): string | null {
+  if (file.undecodable === true) {
+    // Shown with U+FFFD where the bytes were not UTF-8; a patch rebuilt from
+    // that text would write the replacement characters into the file.
+    return 'Part of this file is not valid UTF-8 and is shown with \uFFFD in its place, so lines cannot be picked from it — stage or discard the whole file.';
+  }
   if (file.binary) {
     return 'A binary file has no hunks to pick from — stage or discard the whole file.';
   }

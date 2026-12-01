@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildShowStageCommand } from './commands/conflict';
-import { hasConflictMarkers, readConflictSides } from './conflict';
+import { hasConflictMarkers, readConflictSides, sidesAreText } from './conflict';
 import { GitError } from './errors';
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -49,24 +49,65 @@ describe('readConflictSides', () => {
 
     const sides = await readConflictSides('C:/repo', 'a.ts');
 
-    expect(sides.base).toEqual({ text: 'base\n', present: true });
+    expect(sides.base).toEqual({ text: 'base\n', present: true, textual: true });
     expect(sides.ours.text).toBe('ours\n');
     expect(sides.theirs.text).toBe('theirs\n');
+    expect(sidesAreText(sides)).toBe(true);
   });
 
-  it('reports a missing stage as absent, not as a failure', async () => {
-    // A delete/modify conflict *is* one side having no version of the file, and
-    // an error there would take the whole screen down with it.
+  it('reports a missing stage as absent, from what git says about it', async () => {
+    // A delete/modify conflict *is* one side having no version of the file.
     invoke
-      .mockRejectedValueOnce(new Error('exists on disk, but not in the index'))
+      .mockResolvedValueOnce(
+        raw({
+          code: 128,
+          stderr: "fatal: path 'a.ts' is in the index, but not at stage 1\n",
+        }),
+      )
       .mockResolvedValueOnce(raw({ stdout: 'ours\n' }))
-      .mockRejectedValueOnce(new Error('does not exist'));
+      .mockResolvedValueOnce(
+        raw({
+          code: 128,
+          stderr:
+            "fatal: path 'a.ts' does not exist (neither on disk nor in the index)\n",
+        }),
+      );
 
     const sides = await readConflictSides('C:/repo', 'a.ts');
 
-    expect(sides.base).toEqual({ text: '', present: false });
+    expect(sides.base).toEqual({ text: '', present: false, textual: true });
     expect(sides.ours.present).toBe(true);
-    expect(sides.theirs).toEqual({ text: '', present: false });
+    expect(sides.theirs).toEqual({ text: '', present: false, textual: true });
+  });
+
+  it('reports a binary side as present and not text, never as absent', async () => {
+    // The bug this guards: every failure used to mean "absent", a binary failed
+    // the strict decoder, and the resolver wrote an empty file over an image.
+    invoke
+      .mockResolvedValueOnce(raw({ stdout: '\uFFFDPNG\0base', stdout_lossy: true }))
+      .mockResolvedValueOnce(raw({ stdout: 'PNG\0ours' }))
+      .mockResolvedValueOnce(raw({ stdout: 'caf\uFFFD\n', stdout_lossy: true }));
+
+    const sides = await readConflictSides('C:/repo', 'img.png');
+
+    expect(sides.base).toMatchObject({ present: true, textual: false });
+    expect(sides.ours).toMatchObject({ present: true, textual: false });
+    expect(sides.theirs).toMatchObject({ present: true, textual: false });
+    expect(sidesAreText(sides)).toBe(false);
+  });
+
+  it('accepts lossy output for the read, and only for the read', async () => {
+    invoke.mockResolvedValue(raw({ stdout: 'x', stdout_lossy: true }));
+    await readConflictSides('C:/repo', 'a.bin');
+    expect(invoke).toHaveBeenCalledWith(
+      'git_run',
+      expect.objectContaining({ args: ['show', ':1:a.bin'] }),
+    );
+  });
+
+  it('throws any other failure instead of calling the side absent', async () => {
+    invoke.mockResolvedValue(raw({ code: 128, stderr: 'fatal: not a git repository\n' }));
+    await expect(readConflictSides('C:/repo', 'a.ts')).rejects.toBeInstanceOf(GitError);
   });
 });
 
@@ -83,6 +124,22 @@ describe('hasConflictMarkers', () => {
     expect(hasConflictMarkers('the marker is <<<<<<< in git\n')).toBe(false);
     expect(hasConflictMarkers('<<<<<< six\n')).toBe(false);
     expect(hasConflictMarkers('======== eight\n')).toBe(false);
+  });
+
+  it('does not hold a marker-shaped line against the result when a side has it', () => {
+    // A Markdown heading underlined with exactly seven `=`: content, not git's.
+    const ours = ['Title', '=======', 'ours', ''].join('\n');
+    const theirs = ['Title', '=======', 'theirs', ''].join('\n');
+    const result = ['Title', '=======', 'both', ''].join('\n');
+    expect(hasConflictMarkers(result, [ours, theirs])).toBe(false);
+  });
+
+  it('still refuses a marker none of the sides had', () => {
+    const ours = ['Title', '=======', 'ours', ''].join('\n');
+    expect(
+      hasConflictMarkers(['<<<<<<< HEAD', 'Title', '=======', ''].join('\n'), [ours]),
+    ).toBe(true);
+    expect(hasConflictMarkers(['a', '>>>>>>> theirs', ''].join('\n'), ['a'])).toBe(true);
   });
 
   it('is clean for an ordinary file', () => {

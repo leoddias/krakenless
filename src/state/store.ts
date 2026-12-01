@@ -169,6 +169,17 @@ export interface AppState {
    * itself is mounted at the top of the app, above both of them.
    */
   resolving: string | null;
+  /**
+   * The stash git kept when an autostash came back conflicted, by oid.
+   *
+   * Git tracks no operation for that state — no `MERGE_HEAD`, nothing to
+   * continue or abort — so nothing in the repository says the conflicts came
+   * from a stash, or which one. Remembered from the pull, rebase or merge that
+   * reported it, so that once the files are resolved the app can offer to put
+   * the changes back as uncommitted work and drop exactly that entry. Lost on
+   * restart; the panel then explains without offering the drop.
+   */
+  keptAutostash: string | null;
   /** Last thing a write operation did, shown until the user moves on. */
   notice: Notice | null;
   /**
@@ -206,6 +217,7 @@ export function initialState(): AppState {
     worktrees: idle(),
     operation: noOperation(),
     resolving: null,
+    keptAutostash: null,
     notice: null,
     discards: [],
     selection: { commitOid: null, path: null, ref: null },
@@ -246,6 +258,8 @@ export type Action =
   | { type: 'operation/read'; operation: Operation }
   | { type: 'resolve/open'; path: string }
   | { type: 'resolve/closed' }
+  | { type: 'autostash/kept'; oid: string }
+  | { type: 'autostash/cleared' }
   | { type: 'notice'; notice: NoticeInput | null }
   | { type: 'discard/recorded'; backup: DiscardBackup }
   | { type: 'discard/forgotten'; blobOid: string }
@@ -368,6 +382,11 @@ export function reduce(state: AppState, action: Action): AppState {
       return { ...state, resolving: action.path };
     case 'resolve/closed':
       return { ...state, resolving: null };
+
+    case 'autostash/kept':
+      return { ...state, keptAutostash: action.oid };
+    case 'autostash/cleared':
+      return { ...state, keptAutostash: null };
 
     case 'discard/recorded':
       // Bounded so a long session cannot grow the list without limit; the

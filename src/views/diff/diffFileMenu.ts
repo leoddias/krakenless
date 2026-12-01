@@ -50,6 +50,7 @@ export function fileName(path: string): string {
  */
 function diskBlocker(file: FileDiff, root: string | null): string | null {
   if (root === null) return 'This repository has no working tree to open files from.';
+  if (pathIsLossy(file)) return LOSSY_PATH;
   if (file.kind === 'deleted') {
     return file.side === 'commit'
       ? 'This commit deletes the file, so there is nothing at that path to open.'
@@ -57,6 +58,20 @@ function diskBlocker(file: FileDiff, root: string | null): string | null {
   }
   return null;
 }
+
+/**
+ * The path itself went through the lossy decoder: its name is not valid UTF-8,
+ * and the U+FFFD in it stands for bytes that are not there. Opening it,
+ * revealing it or copying it would name a file that does not exist — or worse,
+ * a different one. (Content that is not UTF-8 is no reason to refuse: the
+ * external editor reads the real file.)
+ */
+function pathIsLossy(file: FileDiff): boolean {
+  return file.undecodable === true && file.newPath.includes('\uFFFD');
+}
+
+const LOSSY_PATH =
+  'This file name is not valid UTF-8, so it cannot be opened or copied from here exactly.';
 
 export function buildDiffFileMenu({
   file,
@@ -70,6 +85,9 @@ export function buildDiffFileMenu({
     blocker === null
       ? { id, label, disabled: null, action }
       : { id, label, disabled: blocker };
+  const lossy = pathIsLossy(file);
+  const copy = (id: string, label: string, action: DiffFileAction): DiffFileMenuItem =>
+    lossy ? { id, label, disabled: LOSSY_PATH } : { id, label, disabled: null, action };
 
   return [
     [
@@ -79,30 +97,23 @@ export function buildDiffFileMenu({
       onDisk('edit', 'Open in editor', { kind: 'edit', path }),
     ],
     [
-      {
-        id: 'copy-relative',
-        label: 'Copy path',
-        disabled: null,
-        action: { kind: 'copy', text: path, what: 'path' },
-      },
+      copy('copy-relative', 'Copy path', { kind: 'copy', text: path, what: 'path' }),
       full === null
         ? {
             id: 'copy-absolute',
             label: 'Copy full path',
             disabled: 'This repository has no working tree, so there is no full path.',
           }
-        : {
-            id: 'copy-absolute',
-            label: 'Copy full path',
-            disabled: null,
-            action: { kind: 'copy', text: full, what: 'full path' },
-          },
-      {
-        id: 'copy-name',
-        label: 'Copy file name',
-        disabled: null,
-        action: { kind: 'copy', text: fileName(path), what: 'file name' },
-      },
+        : copy('copy-absolute', 'Copy full path', {
+            kind: 'copy',
+            text: full,
+            what: 'full path',
+          }),
+      copy('copy-name', 'Copy file name', {
+        kind: 'copy',
+        text: fileName(path),
+        what: 'file name',
+      }),
     ],
   ];
 }

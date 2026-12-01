@@ -27,6 +27,7 @@ import {
 import { revealPath } from '../../config/launch';
 import { LAYOUT_BOUNDS, type FileListMode } from '../../config/schema';
 import { openWorktreeFile } from '../../fs/file';
+import { readWorktreeText } from '../../fs/preview';
 import type { DiffLine, FileDiff, Hunk } from '../../git/types';
 import { discardHunk, openInEditor, stageHunks } from '../../state/actions';
 import { useAppState, useStore } from '../../state/hooks';
@@ -235,9 +236,8 @@ function DiffError({ message, kind }: { message: string; kind?: string }): React
   if (kind === 'undecodable-output') {
     return (
       <Notice title="Diff cannot be shown safely" tone="error">
-        The file&apos;s bytes are not valid UTF-8, so this diff cannot be decoded without
-        corrupting it. Krakenless will not show a mangled diff you might act on. Details:{' '}
-        {message}
+        git returned output that is not valid UTF-8 where the app needed exact text.
+        Details: {message}
       </Notice>
     );
   }
@@ -664,10 +664,18 @@ const FileDiffBlock = memo(function FileDiffBlock({
   const note = emptyBodyReason(file);
   // A deleted file has nothing on disk to open; the rest are edited at their
   // current path, which for a rename is the new one.
-  const canEdit = editable && file.kind !== 'deleted';
+  // Nor one whose path or text was decoded lossily: the path may not be the
+  // file's, and the editor would write the replacement characters back.
+  const canEdit = editable && file.kind !== 'deleted' && file.undecodable !== true;
   // Said once above the hunks rather than repeated on every one of them, and
   // only when there are hunks a user would otherwise expect buttons on.
   const blocker = file.side === 'commit' ? null : hunkActionBlocker(file);
+  // Said on every side, a commit's included: the U+FFFD on screen is the
+  // decoder's, not the file's, and the reader has to know that.
+  const lossyNote =
+    file.undecodable === true
+      ? 'Part of this file is not valid UTF-8 and is shown with \uFFFD in its place. It is shown read-only.'
+      : null;
   // Sliced once per (file, visible) — never per render, and never mutating the
   // hunks themselves: the slice keeps the original hunk object for actions.
   const slices = useMemo(() => sliceHunks(file, visible), [file, visible]);
@@ -705,8 +713,8 @@ const FileDiffBlock = memo(function FileDiffBlock({
         <FileEditor key={file.newPath} path={file.newPath} onClose={() => onEdit(null)} />
       ) : note === null ? (
         <>
-          {!preview && blocker !== null && slices.length > 0 && (
-            <p className={styles.fileNote}>{blocker}</p>
+          {slices.length > 0 && (lossyNote ?? (!preview ? blocker : null)) !== null && (
+            <p className={styles.fileNote}>{lossyNote ?? blocker}</p>
           )}
           {slices.map((slice, index) => (
             <HunkBlock key={index} file={file} slice={slice} preview={preview} />
@@ -732,12 +740,37 @@ const FileDiffBlock = memo(function FileDiffBlock({
         </>
       ) : sides !== null ? (
         <ImagePreview file={file} sides={sides} />
+      ) : file.conflicted && file.side !== 'commit' && file.undecodable !== true ? (
+        <ConflictedNote path={file.newPath} note={note} />
       ) : (
         <p className={styles.fileNote}>{note}</p>
       )}
     </article>
   );
 });
+
+/**
+ * A conflicted file has no patch for the panel to draw, but it is never a dead
+ * end: the sentence comes with the way in to the resolver, the same one the
+ * conflicted rows and the banner open.
+ */
+function ConflictedNote({ path, note }: { path: string; note: string }): ReactNode {
+  const store = useStore();
+  const busy = useAppState(isBusy);
+  return (
+    <p className={styles.fileNote}>
+      {note}{' '}
+      <button
+        type="button"
+        className={styles.hunkAction}
+        disabled={busy}
+        onClick={() => store.dispatch({ type: 'resolve/open', path })}
+      >
+        {`Resolve ${path}`}
+      </button>
+    </p>
+  );
+}
 
 const HunkBlock = memo(function HunkBlock({
   file,
@@ -908,9 +941,12 @@ type Preview =
  * An untracked file, shown as the diff git would print once it is staged:
  * every line added.
  *
- * Read through the same door the editor uses (`openWorktreeFile`), so the
- * same refusals apply — a binary, a file too large for a text box — and the
- * user sees the reason rather than a blank. The diff is synthesised, one hunk
+ * Read through the same door the editor uses (`openWorktreeFile`) first, so a
+ * file the editor can open stays editable from here. What the editor refuses —
+ * a binary, bytes that are not UTF-8, mixed line endings, past 2 MB — is read
+ * again through the read-only preview reader (16 MB) and shown anyway, a
+ * binary by name and lossy text marked as such; only a file past that, or one
+ * that cannot be read at all, gets a reason instead of its contents. The diff is synthesised, one hunk
  * from line 1, and rendered by the ordinary file block so it looks like every
  * other file in the panel; the block is told it is a preview so no hunk offers
  * a button it could not honour.
@@ -952,13 +988,34 @@ function UntrackedPreview({
       (opened) => {
         if (!cancelled) setPreview({ state: 'ready', file: asAdded(path, opened.text) });
       },
-      (error: unknown) => {
-        if (cancelled) return;
-        setPreview({
-          state: 'refused',
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      },
+      // The editor refused it — a binary, bytes that are not UTF-8, mixed line
+      // endings, more than 2 MB. Those are reasons not to *edit* it; showing it
+      // only needs the read-only reader, so the panel is never a dead end.
+      () =>
+        readWorktreeText(root, path).then(
+          (viewed) => {
+            if (cancelled) return;
+            if (viewed.binary) {
+              setPreview({
+                state: 'ready',
+                file: { ...asAdded(path, ''), binary: true },
+              });
+              return;
+            }
+            const file = asAdded(path, viewed.text.replace(/\r\n/g, '\n'));
+            setPreview({
+              state: 'ready',
+              file: viewed.lossy ? { ...file, undecodable: true } : file,
+            });
+          },
+          (error: unknown) => {
+            if (cancelled) return;
+            setPreview({
+              state: 'refused',
+              reason: error instanceof Error ? error.message : String(error),
+            });
+          },
+        ),
     );
     return () => {
       cancelled = true;

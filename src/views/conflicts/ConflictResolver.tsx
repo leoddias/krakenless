@@ -39,9 +39,10 @@
  */
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { readConflictSides, type ConflictSides } from '../../git/conflict';
+import { readConflictSides, sidesAreText, type ConflictSides } from '../../git/conflict';
+import type { ConflictSideName } from '../../git/commands/conflict';
 import { stampWorktreeFile } from '../../fs/file';
-import { resolveConflict } from '../../state/actions';
+import { resolveConflict, resolveConflictWithSide } from '../../state/actions';
 import { useAppState, useStore } from '../../state/hooks';
 import { isBusy } from '../../state/store';
 import { Splitter } from '../shell/Splitter';
@@ -85,6 +86,15 @@ export function sideLabels(kind: string | null): { ours: string; theirs: string 
   if (kind === 'cherry-pick' || kind === 'revert') {
     return { ours: 'Current branch', theirs: `Commit being applied` };
   }
+  if (kind === null) {
+    // No operation in progress, yet the index has conflicts: a stash (an
+    // autostash from a pull or a rebase, or one applied by hand) that did not
+    // go back cleanly. Stage 2 is the commit you are on now — what the pull
+    // brought in — and stage 3 is your own uncommitted work. "Theirs
+    // (incoming)" over your own changes is how a user ends up not knowing
+    // which side to keep.
+    return { ours: 'Committed (HEAD)', theirs: 'Your uncommitted changes' };
+  }
   return { ours: 'Ours (current branch)', theirs: 'Theirs (incoming)' };
 }
 
@@ -113,7 +123,10 @@ function blocksFor(sides: ConflictSides): Block[] {
 type Loaded =
   | { state: 'loading' }
   | { state: 'error'; message: string }
-  | { state: 'too-large' }
+  /** Neither side is in the index: the path was resolved, or never was conflicted. */
+  | { state: 'not-conflicted' }
+  /** Too large, or not text: line by line is refused, a whole side is not. */
+  | { state: 'whole-file'; sides: ConflictSides; why: 'too-large' | 'not-text' }
   | {
       state: 'ready';
       sides: ConflictSides;
@@ -150,8 +163,21 @@ export function ConflictResolver(): ReactNode {
           stampWorktreeFile(root.value.root, path).catch(() => null),
         ]);
         if (cancelled) return;
+        // Nothing at stage 2 or 3 is not a conflict to resolve — it is a path
+        // resolved elsewhere. Building blocks from two empty sides would offer
+        // a Save that writes an empty file.
+        if (!sides.ours.present && !sides.theirs.present) {
+          setLoaded({ state: 'not-conflicted' });
+          return;
+        }
+        // Before any line is compared: a binary decoded to text and written
+        // back is a corrupted file, however carefully it was merged.
+        if (!sidesAreText(sides)) {
+          setLoaded({ state: 'whole-file', sides, why: 'not-text' });
+          return;
+        }
         if (tooLargeToCompare(sides.ours.text, sides.theirs.text, sides.base.text)) {
-          setLoaded({ state: 'too-large' });
+          setLoaded({ state: 'whole-file', sides, why: 'too-large' });
           return;
         }
         setLoaded({
@@ -213,16 +239,44 @@ export function ConflictResolver(): ReactNode {
         )}
 
         {loaded.state === 'error' && (
+          <>
+            <p className={styles.notice} role="alert">
+              The conflicting versions could not be read: {loaded.message}
+            </p>
+            <WholeFileChoice
+              path={path}
+              labels={labels}
+              sides={null}
+              busy={busy}
+              onDone={close}
+            />
+          </>
+        )}
+
+        {loaded.state === 'not-conflicted' && (
           <p className={styles.notice} role="alert">
-            The conflicting versions could not be read: {loaded.message}
+            {path} is no longer conflicted — it was resolved somewhere else. There is
+            nothing to save here.
           </p>
         )}
 
-        {loaded.state === 'too-large' && (
-          <p className={styles.notice} role="alert">
-            This file is too large to compare line by line here (over a million lines on a
-            side). Use your merge tool or an editor, then stage it.
-          </p>
+        {loaded.state === 'whole-file' && (
+          <>
+            <p className={styles.notice} role="alert">
+              {loaded.why === 'not-text'
+                ? 'This file is binary, or not UTF-8 text, so it cannot be merged line by line — the result would not be the same bytes.'
+                : 'This file is too large to compare line by line here (over a million lines on a side).'}{' '}
+              Keep one side whole below, or use your merge tool or an editor and stage the
+              result.
+            </p>
+            <WholeFileChoice
+              path={path}
+              labels={labels}
+              sides={loaded.sides}
+              busy={busy}
+              onDone={close}
+            />
+          </>
         )}
 
         {loaded.state === 'ready' && (
@@ -237,6 +291,100 @@ export function ConflictResolver(): ReactNode {
           />
         )}
       </section>
+    </div>
+  );
+}
+
+/**
+ * The way out when the line-by-line screen cannot be used: keep one side's
+ * version of the file, whole and byte for byte (`git checkout --ours/--theirs`
+ * and `git add`), or — when that side deleted the file — resolve it as deleted.
+ *
+ * Nothing passes through a decoder, which is what makes it sound for a binary.
+ * It replaces the file on disk, so it asks first, in place: the app's own
+ * confirm dialog and notice bar both sit underneath this screen. `sides` is
+ * `null` when they could not be read; both sides are then assumed present, and
+ * git refuses a side that is not.
+ */
+function WholeFileChoice({
+  path,
+  labels,
+  sides,
+  busy,
+  onDone,
+}: {
+  path: string;
+  labels: { ours: string; theirs: string };
+  sides: ConflictSides | null;
+  busy: boolean;
+  onDone: () => void;
+}): ReactNode {
+  const store = useStore();
+  const [asking, setAsking] = useState<ConflictSideName | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const present = (side: ConflictSideName): boolean => sides?.[side].present ?? true;
+  const describe = (side: ConflictSideName): string =>
+    present(side)
+      ? `Replace ${path} on disk with the version from ${labels[side]}, whole, and mark it resolved?`
+      : `${labels[side]} deleted ${path}. Delete it from disk and the index, and mark it resolved?`;
+
+  const keep = (side: ConflictSideName): void => {
+    setAsking(null);
+    setFailure(null);
+    const before = store.getState().notice;
+    void resolveConflictWithSide(store, path, side, present(side), describe(side)).then(
+      (ok) => {
+        if (ok) {
+          onDone();
+          return;
+        }
+        const after = store.getState().notice;
+        setFailure(
+          after !== null && after !== before && after.tone === 'error'
+            ? after.message
+            : 'git did not accept it.',
+        );
+      },
+    );
+  };
+
+  return (
+    <div className={styles.whole} aria-label="Keep one side whole">
+      {(['ours', 'theirs'] as const).map((side) => (
+        <button
+          key={side}
+          type="button"
+          className={styles.action}
+          disabled={busy || asking !== null}
+          onClick={() => setAsking(side)}
+        >
+          {present(side)
+            ? `Keep ${labels[side]}, whole`
+            : `Keep the deletion (${labels[side]})`}
+        </button>
+      ))}
+      {asking !== null && (
+        <div className={styles.confirm} role="group" aria-label="Confirm">
+          <p>{describe(asking)} The other side stays in its commit.</p>
+          <button
+            type="button"
+            className={styles.primary}
+            disabled={busy}
+            onClick={() => keep(asking)}
+          >
+            {present(asking) ? 'Replace and mark resolved' : 'Delete and mark resolved'}
+          </button>
+          <button type="button" className={styles.action} onClick={() => setAsking(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {failure !== null && (
+        <p className={styles.saveError} role="alert">
+          Not resolved: {failure}
+        </p>
+      )}
     </div>
   );
 }
@@ -431,20 +579,22 @@ function ResolverBody({
     // Compared by identity, so a stale notice from an earlier operation is
     // never presented as this save's cause.
     const before = store.getState().notice;
-    void resolveConflict(store, path, assemble(blocks, trailingNewline), stamp).then(
-      (ok) => {
-        if (ok) {
-          onDone();
-          return;
-        }
-        const after = store.getState().notice;
-        setSaveError(
-          after !== null && after !== before && after.tone === 'error'
-            ? after.message
-            : 'the file could not be written.',
-        );
-      },
-    );
+    void resolveConflict(store, path, assemble(blocks, trailingNewline), stamp, [
+      loaded.sides.base.text,
+      loaded.sides.ours.text,
+      loaded.sides.theirs.text,
+    ]).then((ok) => {
+      if (ok) {
+        onDone();
+        return;
+      }
+      const after = store.getState().notice;
+      setSaveError(
+        after !== null && after !== before && after.tone === 'error'
+          ? after.message
+          : 'the file could not be written.',
+      );
+    });
   };
 
   return (

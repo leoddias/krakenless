@@ -589,7 +589,7 @@ function sharedBlock(gate: Gate): string | null {
     return 'The branch status could not be read, so Krakenless does not know what this branch tracks.';
   }
   if (gate.hasConflicts) {
-    return 'A merge is in progress with unresolved conflicts. Resolve them and commit first.';
+    return 'Some files have unresolved conflicts. Resolve them first.';
   }
   return null;
 }

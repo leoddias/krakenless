@@ -40,7 +40,7 @@ const refreshBranchesMock = vi.mocked(refreshBranches);
 beforeEach(() => {
   vi.clearAllMocks();
   fetchMock.mockResolvedValue(true);
-  pullMock.mockResolvedValue(true);
+  pullMock.mockResolvedValue('pulled');
   pullMergeMock.mockResolvedValue('pulled');
   pushMock.mockResolvedValue(true);
   forcePushMock.mockResolvedValue(true);
@@ -321,7 +321,7 @@ describe('RemoteBar — refusals', () => {
     renderReady({ upstream: 'origin/main', hasConflicts: true });
     expect(button('Pull')).toBeDisabled();
     expect(button('Push')).toBeDisabled();
-    expect(screen.getAllByText(/A merge is in progress/)).toHaveLength(1);
+    expect(screen.getAllByText(/Some files have unresolved conflicts/)).toHaveLength(1);
     expect(button('Fetch')).toBeEnabled();
   });
 
@@ -410,8 +410,8 @@ describe('RemoteBar — honesty about failure', () => {
     let finish = (): void => {};
     pullMock.mockImplementation(
       () =>
-        new Promise<boolean>((resolve) => {
-          finish = () => resolve(true);
+        new Promise<'pulled'>((resolve) => {
+          finish = () => resolve('pulled');
         }),
     );
     renderReady();
@@ -436,8 +436,21 @@ describe('RemoteBar — honesty about failure', () => {
     expect(alert).toHaveTextContent('Push did not complete. Nothing was published.');
   });
 
+  it('does not say "Pull finished" when the autostash came back conflicted', async () => {
+    // The bug report: a green "Pull finished" beside a working tree full of
+    // conflict markers. The warning notice and the conflict panel say it.
+    pullMock.mockResolvedValue('autostash-conflicted');
+    renderReady({ upstream: 'origin/main', behind: 2 });
+
+    await act(async () => {
+      fireEvent.click(button('Pull'));
+    });
+    expect(screen.queryByText(/Pull finished/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pull did not complete/)).not.toBeInTheDocument();
+  });
+
   it('does not report a fast-forward that never happened', async () => {
-    pullMock.mockResolvedValue(false);
+    pullMock.mockResolvedValue(null);
     renderReady({ upstream: 'origin/main', behind: 2 });
 
     await act(async () => {
@@ -559,6 +572,17 @@ describe('RemoteBar — a diverged branch', () => {
     });
     expect(screen.queryByText(/Pull finished/)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('adds no "Pull finished" when the merge landed but the autostash conflicted', async () => {
+    pullMergeMock.mockResolvedValue('autostash-conflicted');
+    renderReady(diverged);
+    fireEvent.click(button('Pull (merge)'));
+    await act(async () => {
+      fireEvent.click(button('Pull and merge'));
+    });
+    expect(screen.queryByText(/Pull finished/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pull did not complete/)).not.toBeInTheDocument();
   });
 
   it('reports a failed merge-pull as one', async () => {

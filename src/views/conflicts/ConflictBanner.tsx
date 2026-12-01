@@ -30,8 +30,17 @@ export function ConflictBanner(): ReactNode {
   // Named, not assumed. "Stopped during a rebase" and "stopped during a merge"
   // are different situations with different ways out, and the user has to be
   // told which one they are in before they can act on it.
-  const during =
-    operation.kind === null ? 'an operation' : `a ${operation.kind.replace('-', ' ')}`;
+  //
+  // No operation at all is a situation of its own, not "an operation": the
+  // index has conflicts and nothing is in progress, which is what a stash —
+  // usually a pull's autostash — leaves when it does not go back cleanly.
+  // There is nothing to continue or abort, and pointing at "the way to carry
+  // on, under the commit box" sent a user looking for a button that was not
+  // there.
+  const explanation =
+    operation.kind === null
+      ? 'Your uncommitted changes did not go back cleanly on top of the commit you are on — they were in a stash, usually one a pull or rebase made for you, and bringing them back conflicted. No merge is in progress and nothing needs aborting. Resolve each file below — in Krakenless, in your editor, or with your merge tool. Your changes are also still in the stash, so nothing is lost.'
+      : `Stopped during a ${operation.kind.replace('-', ' ')}. Resolve each file below — in Krakenless, in your editor, or with your merge tool — then stage it. The way to carry on, or to give up, is under the commit box.`;
 
   return (
     <section className={styles.banner} aria-label="Conflicts" role="alert">
@@ -41,11 +50,7 @@ export function ConflictBanner(): ReactNode {
             ? '1 file is conflicted'
             : `${conflicted.length} files are conflicted`}
         </strong>
-        <p className={styles.text}>
-          Stopped during {during}. Resolve each file below — in Krakenless, in your
-          editor, or with your merge tool — then stage it. The way to carry on, or to give
-          up, is under the commit box.
-        </p>
+        <p className={styles.text}>{explanation}</p>
       </header>
 
       <ul className={styles.list}>

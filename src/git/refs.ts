@@ -22,9 +22,14 @@ import {
 import { buildRefSnapshotCommand } from './commands/refsnapshot';
 import { buildDeleteTagCommand, buildTagListCommand } from './commands/tag';
 import {
+  buildChangedFromHeadCommand,
+  buildListUnmergedCommand,
   buildResolveStashCommand,
   buildStashApplyCommand,
   buildStashDropCommand,
+  buildStagedPathsCommand,
+  buildStashPathsCommand,
+  buildUnstagePathsCommand,
   buildStashPushCommand,
   buildStashListCommand,
 } from './commands/stage';
@@ -390,4 +395,72 @@ export async function dropStash(
 ): Promise<void> {
   await assertStashUnchanged(repo, entry.ref, entry.oid);
   await runGit(repo, buildStashDropCommand(entry.ref), approve(confirmation));
+}
+
+/**
+ * The newest stash entry's oid, when it is an autostash, else `null`.
+ *
+ * Read straight after a command reported a conflicted autostash: git has just
+ * stored it as the newest entry. Checked by its message as well, so a
+ * misread outcome can never point the finish step at a stash the user made.
+ */
+export async function newestStashOid(repo: string): Promise<string | null> {
+  const newest = (await listStashes(repo))[0];
+  if (newest === undefined || !/\bautostash\b/.test(newest.message)) return null;
+  return newest.oid;
+}
+
+/** NUL-separated paths, as the `-z` listings print them. */
+function zPaths(stdout: string): string[] {
+  return stdout.split('\0').filter((path) => path.length > 0);
+}
+
+/**
+ * Ends the aftermath of a conflicted autostash, once every file is resolved:
+ * unstages what git staged while applying it (leaving files new to the index
+ * staged, as a clean `stash apply` does) and drops the stash entry that held
+ * the changes — exactly that one, found by oid.
+ *
+ * Refuses, and changes nothing, in two cases where the stash is the only copy
+ * of the work: while anything is still unmerged, and when none of the paths
+ * the stash changed differs from `HEAD` any more — the user got out of the
+ * conflict with a hard reset or a discard, and "every conflict resolved" is
+ * then true of a working tree that no longer has their changes at all. An
+ * entry already gone from the list is not an error; the unstaging still runs.
+ */
+export async function finishAutostash(
+  repo: string,
+  oid: string,
+  confirmation: Confirmation,
+): Promise<{ dropped: boolean }> {
+  const unmerged = await runGit(repo, buildListUnmergedCommand());
+  if (unmerged.stdout.length > 0) {
+    throw new GitError(
+      'command-failed',
+      'Some files are still conflicted. Resolve them before dropping the stash that holds your changes.',
+      { args: buildListUnmergedCommand().args },
+    );
+  }
+
+  const entry = (await listStashes(repo)).find((stash) => stash.oid === oid);
+  if (entry !== undefined) {
+    const held = zPaths((await runGit(repo, buildStashPathsCommand(oid))).stdout);
+    const changed = new Set(
+      zPaths((await runGit(repo, buildChangedFromHeadCommand())).stdout),
+    );
+    if (held.length > 0 && !held.some((path) => changed.has(path))) {
+      throw new GitError(
+        'command-failed',
+        `None of the changes in the autostash (${oid.slice(0, 10)}) are in your working tree any more, so it is the only copy of them. It was kept: apply it from the stash list to get them back, or drop it there if you meant to throw them away.`,
+        { args: buildStashPathsCommand(oid).args },
+      );
+    }
+  }
+
+  const staged = zPaths((await runGit(repo, buildStagedPathsCommand('other'))).stdout);
+  if (staged.length > 0) await runGit(repo, buildUnstagePathsCommand(staged));
+
+  if (entry === undefined) return { dropped: false };
+  await dropStash(repo, entry, confirmation);
+  return { dropped: true };
 }

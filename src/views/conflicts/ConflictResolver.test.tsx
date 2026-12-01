@@ -7,10 +7,10 @@ import {
   within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readConflictSides } from '../../git/conflict';
+import { readConflictSides, type ConflictSides } from '../../git/conflict';
 import type { Operation } from '../../git/operation';
 import { stampWorktreeFile } from '../../fs/file';
-import { resolveConflict } from '../../state/actions';
+import { resolveConflict, resolveConflictWithSide } from '../../state/actions';
 import { StoreProvider } from '../../state/hooks';
 import { createStore, type Store } from '../../state/store';
 import { ConflictResolver, sideLabels } from './ConflictResolver';
@@ -20,11 +20,15 @@ vi.mock('../../git/conflict', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../git/conflict')>();
   return { ...actual, readConflictSides: vi.fn() };
 });
-vi.mock('../../state/actions', () => ({ resolveConflict: vi.fn() }));
+vi.mock('../../state/actions', () => ({
+  resolveConflict: vi.fn(),
+  resolveConflictWithSide: vi.fn(),
+}));
 vi.mock('../../fs/file', () => ({ stampWorktreeFile: vi.fn() }));
 
 const readSides = vi.mocked(readConflictSides);
 const resolveMock = vi.mocked(resolveConflict);
+const keepSideMock = vi.mocked(resolveConflictWithSide);
 const stampMock = vi.mocked(stampWorktreeFile);
 
 const BASE = 'one\nbase\nthree\n';
@@ -46,32 +50,37 @@ const THREE_THEIRS = 'a\nyours1\nb\nyours2\nc\nyours3\nd\n';
  */
 function sides(ours = OURS, theirs = THEIRS, base = BASE) {
   return {
-    base: { text: base, present: true },
-    ours: { text: ours, present: true },
-    theirs: { text: theirs, present: true },
+    base: { text: base, present: true, textual: true },
+    ours: { text: ours, present: true, textual: true },
+    theirs: { text: theirs, present: true, textual: true },
   };
 }
 
 /** An add/add conflict: neither side inherited the file, so there is no base. */
 function addAdd(ours: string, theirs: string) {
   return {
-    base: { text: '', present: false },
-    ours: { text: ours, present: true },
-    theirs: { text: theirs, present: true },
+    base: { text: '', present: false, textual: true },
+    ours: { text: ours, present: true, textual: true },
+    theirs: { text: theirs, present: true, textual: true },
   };
 }
 
-function renderResolver(options: { operation?: Operation['kind'] } = {}): Store {
+/**
+ * Opens the screen. A merge unless told otherwise — the tests that care about
+ * the stash case, where no operation is in progress, pass `operation: null`.
+ */
+function renderResolver(options: { operation?: Operation['kind'] | null } = {}): Store {
+  const kind = options.operation === undefined ? 'merge' : options.operation;
   const store = createStore();
   store.dispatch({
     type: 'repo/opened',
     repo: { root: 'C:/repo', gitDir: 'C:/repo/.git', bare: false, empty: false },
   });
-  if (options.operation !== undefined) {
+  if (kind !== null) {
     store.dispatch({
       type: 'operation/read',
       operation: {
-        kind: options.operation,
+        kind,
         commit: null,
         step: null,
         steps: null,
@@ -118,6 +127,15 @@ describe('sideLabels', () => {
       theirs: 'Your commit (being replayed)',
     });
     expect(sideLabels('merge').ours).toContain('current branch');
+  });
+
+  it('calls your own stashed work yours when no operation is in progress', () => {
+    // A conflicted autostash: stage 2 is what the pull brought in, stage 3 is
+    // the user's uncommitted work. "Theirs (incoming)" over it was the trap.
+    expect(sideLabels(null)).toEqual({
+      ours: 'Committed (HEAD)',
+      theirs: 'Your uncommitted changes',
+    });
   });
 });
 
@@ -435,6 +453,7 @@ describe('editing the result', () => {
       'src/app.ts',
       'one\nneither side\nbut this\nthree\n',
       '17-open',
+      expect.any(Array),
     );
   });
 
@@ -571,7 +590,13 @@ describe('saving', () => {
     await waitFor(() => expect(resolveMock).toHaveBeenCalledTimes(1));
     // The preview is not an approximation of the result; it is produced by the
     // same function that writes.
-    expect(resolveMock).toHaveBeenCalledWith(store, 'src/app.ts', THEIRS, '17-open');
+    expect(resolveMock).toHaveBeenCalledWith(
+      store,
+      'src/app.ts',
+      THEIRS,
+      '17-open',
+      expect.any(Array),
+    );
     await waitFor(() => expect(store.getState().resolving).toBeNull());
   });
 
@@ -635,7 +660,13 @@ describe('saving', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save and mark resolved' }));
 
     await waitFor(() =>
-      expect(resolveMock).toHaveBeenCalledWith(store, 'src/app.ts', THEIRS, null),
+      expect(resolveMock).toHaveBeenCalledWith(
+        store,
+        'src/app.ts',
+        THEIRS,
+        null,
+        expect.any(Array),
+      ),
     );
   });
 });
@@ -749,7 +780,146 @@ describe('a large file', () => {
         'src/app.ts',
         ours,
         '17-open',
+        expect.any(Array),
       ),
+    );
+  });
+});
+
+describe('when lines cannot be merged', () => {
+  function binary(overrides: Partial<ConflictSides> = {}): ConflictSides {
+    return {
+      base: { text: 'PNG\0base', present: true, textual: false },
+      ours: { text: 'PNG\0ours', present: true, textual: false },
+      theirs: { text: 'PNG\0theirs', present: true, textual: false },
+      ...overrides,
+    };
+  }
+
+  it('never offers a line-by-line save for a binary, only a whole side', async () => {
+    // The bug: a binary's sides came back empty, Save was enabled, and an
+    // empty file was written over the image.
+    readSides.mockResolvedValue(binary());
+    renderResolver({ operation: null });
+
+    expect(await screen.findByText(/binary, or not UTF-8 text/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save and mark resolved' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Keep Committed (HEAD), whole' }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: 'Keep Your uncommitted changes, whole' }),
+    ).toBeEnabled();
+  });
+
+  it('asks in place, then keeps the side chosen and closes', async () => {
+    keepSideMock.mockResolvedValue(true);
+    readSides.mockResolvedValue(binary());
+    const store = renderResolver({ operation: null });
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Keep Your uncommitted changes, whole' }),
+    );
+    expect(keepSideMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Replace and mark resolved' }));
+
+    await waitFor(() => expect(store.getState().resolving).toBeNull());
+    expect(keepSideMock).toHaveBeenCalledWith(
+      store,
+      'src/app.ts',
+      'theirs',
+      true,
+      expect.stringContaining('Your uncommitted changes'),
+    );
+  });
+
+  it('offers the deletion when the side kept is the one that deleted the file', async () => {
+    keepSideMock.mockResolvedValue(true);
+    readSides.mockResolvedValue(
+      binary({ ours: { text: '', present: false, textual: true } }),
+    );
+    const store = renderResolver();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Keep the deletion \(Ours/ }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Delete and mark resolved' }));
+
+    await waitFor(() =>
+      expect(keepSideMock).toHaveBeenCalledWith(
+        store,
+        'src/app.ts',
+        'ours',
+        false,
+        expect.any(String),
+      ),
+    );
+  });
+
+  it('says why in the screen when git refuses, and stays open', async () => {
+    keepSideMock.mockImplementation(async (store) => {
+      store.dispatch({
+        type: 'notice',
+        notice: { tone: 'error', message: 'path is locked' },
+      });
+      return false;
+    });
+    readSides.mockResolvedValue(binary());
+    const store = renderResolver();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Keep Ours.*whole/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Replace and mark resolved' }));
+
+    expect(await screen.findByText('Not resolved: path is locked')).toBeInTheDocument();
+    expect(store.getState().resolving).toBe('src/app.ts');
+  });
+
+  it('offers no Save for a path neither side has — it was resolved elsewhere', async () => {
+    const absent = { text: '', present: false, textual: true };
+    readSides.mockResolvedValue({ base: absent, ours: absent, theirs: absent });
+    renderResolver();
+
+    expect(await screen.findByText(/no longer conflicted/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save and mark resolved' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /whole/ })).toBeNull();
+  });
+
+  it('still offers a whole side when the versions could not be read at all', async () => {
+    readSides.mockRejectedValue(new Error('index.lock exists'));
+    renderResolver();
+
+    expect(await screen.findByText(/index.lock exists/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Keep Theirs.*whole/ })).toBeEnabled();
+  });
+
+  it('offers a whole side for a file too large to compare', async () => {
+    const huge = 'x\n'.repeat(MAX_LINES + 1);
+    readSides.mockResolvedValue(sides(huge, huge));
+    renderResolver();
+
+    expect(await screen.findByText(/too large to compare/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Keep Ours.*whole/ })).toBeEnabled();
+  });
+});
+
+describe('saving a file whose content looks like a marker', () => {
+  it('passes the versions along, so a Markdown underline is not refused', async () => {
+    resolveMock.mockResolvedValue(true);
+    const base = ['Title', '=======', 'one', ''].join('\n');
+    const ours = ['Title', '=======', 'mine', ''].join('\n');
+    const theirs = ['Title', '=======', 'yours', ''].join('\n');
+    readSides.mockResolvedValue(sides(ours, theirs, base));
+    const store = renderResolver();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Take all from Ours/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and mark resolved' }));
+
+    await waitFor(() =>
+      expect(resolveMock).toHaveBeenCalledWith(store, 'src/app.ts', ours, '17-open', [
+        base,
+        ours,
+        theirs,
+      ]),
     );
   });
 });

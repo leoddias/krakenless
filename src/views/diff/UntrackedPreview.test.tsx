@@ -94,16 +94,60 @@ describe('an untracked file in the diff panel', () => {
     expect(screen.queryByText('No changes')).toBeNull();
   });
 
-  it('says why when the file cannot be shown as text', async () => {
-    // A binary refused by the same door the editor uses, with the same reason.
-    invoke.mockResolvedValue(contents('\ufffd\ufffd', true));
+  /**
+   * The editor refuses (`worktree_read` answers `refusal`); the read-only
+   * reader answers with these bytes, or rejects with `viewError`.
+   */
+  function editorRefusesThenPreview(bytes: number[] | null, viewError?: object) {
+    invoke.mockImplementation((command: string) => {
+      if (command === 'worktree_read')
+        return Promise.resolve(contents('\ufffd\ufffd', true));
+      if (command === 'preview_worktree') {
+        if (viewError !== undefined) return Promise.reject(viewError);
+        return Promise.resolve({
+          base64: btoa(String.fromCharCode(...(bytes ?? []))),
+          bytes: bytes?.length ?? 0,
+        });
+      }
+      return Promise.reject(new Error(`unexpected ${command}`));
+    });
+  }
+
+  it('shows a binary the editor refused as a binary, not as a dead end', async () => {
+    editorRefusesThenPreview([0x89, 0x50, 0x00, 0x01]);
 
     renderUntracked('data.bin');
+
+    const article = await screen.findByRole('article', { name: 'data.bin' });
+    expect(article).toHaveTextContent(/Binary file/);
+    expect(screen.queryByText('Nothing to diff yet')).toBeNull();
+  });
+
+  it('shows text the editor refused \u2014 not UTF-8 \u2014 marked, and with no Edit', async () => {
+    // "caf\xE9\r\nok\r\n": Latin-1, with CRLF line endings.
+    editorRefusesThenPreview([
+      0x63, 0x61, 0x66, 0xe9, 0x0d, 0x0a, 0x6f, 0x6b, 0x0d, 0x0a,
+    ]);
+
+    renderUntracked('latin1.txt');
+
+    const article = await screen.findByRole('article', { name: 'latin1.txt' });
+    expect(article).toHaveTextContent('caf\ufffd');
+    expect(article).toHaveTextContent('ok');
+    expect(article).toHaveTextContent(/not valid UTF-8/);
+    expect(article.querySelectorAll('[data-kind="added"]')).toHaveLength(2);
+    expect(within(article).queryByRole('button', { name: 'Edit' })).toBeNull();
+  });
+
+  it('says why only when even the read-only reader cannot show it', async () => {
+    editorRefusesThenPreview(null, { kind: 'TooLarge', message: 'is larger than 16 MB' });
+
+    renderUntracked('huge.log');
 
     await waitFor(() => {
       expect(screen.getByText('Nothing to diff yet')).toBeInTheDocument();
     });
-    expect(screen.getByText(/cannot be shown here/)).toBeInTheDocument();
+    expect(screen.getByText(/larger than 16 MB/)).toBeInTheDocument();
     expect(screen.queryByRole('article')).toBeNull();
   });
 

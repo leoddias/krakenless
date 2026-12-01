@@ -5,6 +5,8 @@ import {
   forcePushCurrent,
   removeRemoteBranch,
   pullCurrent,
+  finishKeptAutostash,
+  resolveConflictWithSide,
   removeBranch,
   removeRemoteTag,
   removeStash,
@@ -67,6 +69,10 @@ const deleteBranch = vi.hoisted(() => vi.fn());
 const deleteRemoteBranchFn = vi.hoisted(() => vi.fn());
 const applyStash = vi.hoisted(() => vi.fn());
 const dropStash = vi.hoisted(() => vi.fn());
+const newestStashOid = vi.hoisted(() => vi.fn());
+const finishAutostash = vi.hoisted(() => vi.fn());
+const takeConflictSide = vi.hoisted(() => vi.fn());
+const assertStillConflicted = vi.hoisted(() => vi.fn());
 const removeWorktree = vi.hoisted(() => vi.fn());
 
 vi.mock('../git/repository', () => ({ openRepository }));
@@ -100,6 +106,13 @@ vi.mock('../git/refs', () => ({
   deleteRemoteBranch: deleteRemoteBranchFn,
   applyStash,
   dropStash,
+  newestStashOid,
+  finishAutostash,
+}));
+vi.mock('../git/conflict', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../git/conflict')>()),
+  takeConflictSide,
+  assertStillConflicted,
 }));
 vi.mock('../git/stage', () => ({
   stagePaths,
@@ -120,6 +133,7 @@ vi.mock('../fs/file', () => ({
   FileError: class extends Error {},
 }));
 
+const STASH_OID = 'c0ffee'.padEnd(40, '0');
 const REPO = {
   root: 'C:/repos/app',
   gitDir: 'C:/repos/app/.git',
@@ -505,6 +519,17 @@ describe('actions', () => {
     expect(readLog).toHaveBeenCalled();
   });
 
+  it('forgets a kept autostash once its changes are committed', async () => {
+    // "Git staged your changes" stops being true the moment they are history.
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+    store.dispatch({ type: 'autostash/kept', oid: STASH_OID });
+
+    await commitStaged(store, { message: 'feat: thing' });
+
+    expect(store.getState().keptAutostash).toBeNull();
+  });
+
   it('reports a failed pull as a notice instead of throwing at the view', async () => {
     pullFn.mockRejectedValue(
       new GitError('command-failed', 'Your branch and its upstream have diverged.'),
@@ -512,7 +537,7 @@ describe('actions', () => {
     const store = createStore();
     await openRepo(store, 'C:/repos/app');
 
-    await expect(pullCurrent(store)).resolves.toBe(false);
+    await expect(pullCurrent(store)).resolves.toBeNull();
     expect(store.getState().notice).toMatchObject({ tone: 'error' });
     expect(store.getState().notice?.message).toContain('diverged');
   });
@@ -893,17 +918,46 @@ describe('refreshDiff — a stale answer never lands behind a newer selection', 
 });
 
 describe('pullCurrent — the autostash', () => {
+  beforeEach(() => {
+    newestStashOid.mockReset();
+  });
+
   it('warns when the stashed changes did not come back cleanly', async () => {
     // git exits 0 here. Without this notice the pull reads as a success while
     // the working tree holds conflict markers and the work sits in a stash.
     pullFn.mockResolvedValue('autostash-conflicted');
+    newestStashOid.mockResolvedValue(STASH_OID);
     const store = createStore();
     await openRepo(store, 'C:/repos/app');
 
-    await expect(pullCurrent(store)).resolves.toBe(true);
+    await expect(pullCurrent(store)).resolves.toBe('autostash-conflicted');
 
     expect(store.getState().notice).toMatchObject({ tone: 'warning' });
     expect(store.getState().notice?.message).toMatch(/still in the stash/);
+  });
+
+  it('remembers which stash git kept, so the end can drop exactly that one', async () => {
+    pullFn.mockResolvedValue('autostash-conflicted');
+    newestStashOid.mockResolvedValue(STASH_OID);
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await pullCurrent(store);
+
+    expect(newestStashOid).toHaveBeenCalledWith(REPO.root);
+    expect(store.getState().keptAutostash).toBe(STASH_OID);
+  });
+
+  it('still warns when the kept stash could not be read', async () => {
+    pullFn.mockResolvedValue('autostash-conflicted');
+    newestStashOid.mockRejectedValue(new GitError('command-failed', 'locked'));
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(pullCurrent(store)).resolves.toBe('autostash-conflicted');
+
+    expect(store.getState().keptAutostash).toBeNull();
+    expect(store.getState().notice).toMatchObject({ tone: 'warning' });
   });
 
   it('says nothing extra about a pull whose stash came back', async () => {
@@ -912,9 +966,117 @@ describe('pullCurrent — the autostash', () => {
     await openRepo(store, 'C:/repos/app');
     store.dispatch({ type: 'notice', notice: null });
 
-    await expect(pullCurrent(store)).resolves.toBe(true);
+    await expect(pullCurrent(store)).resolves.toBe('pulled');
 
     expect(store.getState().notice).toBeNull();
+    expect(newestStashOid).not.toHaveBeenCalled();
+    expect(store.getState().keptAutostash).toBeNull();
+  });
+});
+
+describe('finishKeptAutostash', () => {
+  beforeEach(() => {
+    finishAutostash.mockReset();
+  });
+
+  it('finishes with the oid the pull remembered, then forgets it', async () => {
+    finishAutostash.mockResolvedValue({ dropped: true });
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+    store.dispatch({ type: 'autostash/kept', oid: STASH_OID });
+
+    await expect(finishKeptAutostash(store, 'Drop it')).resolves.toBe(true);
+
+    expect(finishAutostash).toHaveBeenCalledWith(REPO.root, STASH_OID, expect.anything());
+    expect(store.getState().keptAutostash).toBeNull();
+    // The way back is named: the oid outlives the stash entry until git prunes.
+    expect(store.getState().notice?.message).toContain(
+      `git stash apply ${STASH_OID.slice(0, 10)}`,
+    );
+  });
+
+  it('keeps remembering when it was refused, so the user can try again', async () => {
+    finishAutostash.mockRejectedValue(
+      new GitError('command-failed', 'Some files are still conflicted.'),
+    );
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+    store.dispatch({ type: 'autostash/kept', oid: STASH_OID });
+
+    await expect(finishKeptAutostash(store, 'Drop it')).resolves.toBe(false);
+
+    expect(store.getState().keptAutostash).toBe(STASH_OID);
+    expect(store.getState().notice).toMatchObject({ tone: 'error' });
+  });
+
+  it('refuses while an operation is in progress: a reset would end a merge', async () => {
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+    store.dispatch({ type: 'autostash/kept', oid: STASH_OID });
+    store.dispatch({
+      type: 'operation/read',
+      operation: { kind: 'merge', commit: null, step: null, steps: null, branch: null },
+    });
+
+    await expect(finishKeptAutostash(store, 'Drop it')).resolves.toBe(false);
+
+    expect(finishAutostash).not.toHaveBeenCalled();
+    expect(store.getState().keptAutostash).toBe(STASH_OID);
+    expect(store.getState().notice).toMatchObject({ tone: 'error' });
+  });
+
+  it('does nothing when no autostash is remembered', async () => {
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(finishKeptAutostash(store, 'Drop it')).resolves.toBe(false);
+    expect(finishAutostash).not.toHaveBeenCalled();
+  });
+
+  it('forgets it when another repository is opened', async () => {
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+    store.dispatch({ type: 'autostash/kept', oid: STASH_OID });
+
+    await openRepo(store, 'C:/repos/app');
+
+    expect(store.getState().keptAutostash).toBeNull();
+  });
+});
+
+describe('resolveConflictWithSide', () => {
+  beforeEach(() => {
+    takeConflictSide.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('keeps the side chosen, confirmed with the sentence the user read', async () => {
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(
+      resolveConflictWithSide(store, 'img.png', 'theirs', true, 'Keep theirs whole'),
+    ).resolves.toBe(true);
+
+    expect(takeConflictSide).toHaveBeenCalledWith(
+      REPO.root,
+      'img.png',
+      'theirs',
+      true,
+      expect.objectContaining({ reason: 'Keep theirs whole' }),
+    );
+  });
+
+  it('reports a refusal as a notice, not a throw', async () => {
+    takeConflictSide.mockRejectedValue(
+      new GitError('command-failed', 'does not have their version'),
+    );
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(
+      resolveConflictWithSide(store, 'a', 'theirs', true, 'Keep'),
+    ).resolves.toBe(false);
+    expect(store.getState().notice?.message).toContain('does not have their version');
   });
 });
 
@@ -1366,6 +1528,7 @@ describe('removeRemoteTag — it goes for everyone who fetches', () => {
 
 describe('resolveConflict — write, then stage, and only then', () => {
   beforeEach(() => {
+    assertStillConflicted.mockReset().mockResolvedValue(undefined);
     stagePaths.mockReset().mockResolvedValue(undefined);
     openWorktreeFile.mockReset();
     stampWorktreeFile.mockReset();
@@ -1433,5 +1596,33 @@ describe('resolveConflict — write, then stage, and only then', () => {
 
     expect(writeWorktreeFile).not.toHaveBeenCalled();
     expect(stagePaths).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing over a file that was resolved elsewhere meanwhile', async () => {
+    assertStillConflicted.mockRejectedValue(
+      new GitError('command-failed', 'a.txt is no longer conflicted'),
+    );
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(resolveConflict(store, 'a.txt', 'x\n', '1-a')).resolves.toBe(false);
+
+    expect(assertStillConflicted).toHaveBeenCalledWith(REPO.root, 'a.txt');
+    expect(writeWorktreeFile).not.toHaveBeenCalled();
+    expect(stagePaths).not.toHaveBeenCalled();
+    expect(store.getState().notice?.message).toContain('no longer conflicted');
+  });
+
+  it('saves a marker-shaped line that the merged versions already had', async () => {
+    writeWorktreeFile.mockResolvedValue('9-new');
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+    const ours = ['Title', '=======', 'mine', ''].join('\n');
+
+    await expect(
+      resolveConflict(store, 'docs/index.md', ours, '1-a', [ours, 'other\n']),
+    ).resolves.toBe(true);
+
+    expect(stagePaths).toHaveBeenCalledWith(REPO.root, ['docs/index.md']);
   });
 });

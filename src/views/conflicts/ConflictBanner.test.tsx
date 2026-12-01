@@ -129,9 +129,17 @@ describe('ConflictBanner', () => {
   });
 
   it('sends the user to the controls that can actually end the operation', () => {
-    renderBanner([conflict('a.ts', 'UU')]);
+    const store = renderBanner([conflict('a.ts', 'UU')]);
+    act(() => {
+      store.dispatch({
+        type: 'operation/read',
+        operation: { kind: 'merge', commit: null, step: null, steps: null, branch: null },
+      });
+    });
     // They live with the commit box, because a rebase can stop with nothing
-    // conflicted and this banner would then not be on screen at all.
+    // conflicted and this banner would then not be on screen at all. With no
+    // operation there is no such control, and the banner says so instead
+    // (see StashConflictPanel.test.tsx).
     expect(screen.getByRole('alert')).toHaveTextContent('under the commit box');
     expect(screen.queryByRole('button', { name: /Abort/ })).toBeNull();
   });

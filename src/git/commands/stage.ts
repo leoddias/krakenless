@@ -1,4 +1,10 @@
-import { assertPath, assertRevision, pathspec, pathspecInput } from '../argsafety';
+import {
+  assertOid,
+  assertPath,
+  assertRevision,
+  pathspec,
+  pathspecInput,
+} from '../argsafety';
 import { GitError } from '../errors';
 import type { GitCommand } from '../types';
 
@@ -321,4 +327,71 @@ export function buildStashPushCommand(options: { message?: string } = {}): GitCo
     args.push('--message', options.message);
   }
   return { args, destructive: true, timeoutMs: STASH_TIMEOUT_MS };
+}
+
+/**
+ * Paths still unmerged in the index, NUL-separated, optionally only these.
+ * Read-only. Empty output means none — which is the answer the whole-side and
+ * write paths need before they touch a file the user may have resolved and
+ * kept editing since.
+ */
+export function buildListUnmergedCommand(paths: string[] = []): GitCommand {
+  return {
+    args: [
+      'ls-files',
+      '--unmerged',
+      '-z',
+      ...(paths.length === 0 ? [] : pathspec(paths)),
+    ],
+  };
+}
+
+/**
+ * What is staged, by kind, as NUL-separated paths. `added` is files new to the
+ * index; `other` is everything else. Renames are split into a deletion and an
+ * addition, so a new path is always reported as added.
+ */
+export function buildStagedPathsCommand(which: 'added' | 'other'): GitCommand {
+  return {
+    args: [
+      'diff',
+      '--cached',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      which === 'added' ? '--diff-filter=A' : '--diff-filter=a',
+    ],
+  };
+}
+
+/**
+ * Paths a stash entry changed, against the commit it was made on. A stash
+ * commit's tree is the working tree it saved, and its first parent is `HEAD`
+ * at the time — so this is exactly the work it holds.
+ */
+export function buildStashPathsCommand(oid: string): GitCommand {
+  const commit = assertOid(oid);
+  return {
+    args: ['diff', '--name-only', '-z', '--no-renames', `${commit}^1`, commit, '--'],
+  };
+}
+
+/** Paths whose working-tree or staged content differs from `HEAD`. */
+export function buildChangedFromHeadCommand(): GitCommand {
+  return { args: ['diff', '--name-only', '-z', '--no-renames', 'HEAD', '--'] };
+}
+
+/**
+ * Unstages these paths, keeping every file on disk as it is: `reset` with no
+ * mode is `--mixed`, which rewrites only the index. Used to put an autostash's
+ * changes back as the uncommitted work they were — git stages what it applied
+ * cleanly when the rest conflicts — leaving files new to the index staged, as
+ * a clean `stash apply` does.
+ */
+export function buildUnstagePathsCommand(paths: string[]): GitCommand {
+  const { args, stdin } = pathspecInput(paths);
+  return {
+    args: ['reset', '--quiet', ...args],
+    ...(stdin === undefined ? {} : { stdin }),
+  };
 }

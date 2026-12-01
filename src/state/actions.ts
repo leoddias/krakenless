@@ -62,6 +62,8 @@ import {
   pullMerge,
   push,
   pushTag,
+  newestStashOid,
+  finishAutostash,
   stashWorkingTree,
   switchNewBranch,
   type DeleteBranchOutcome,
@@ -79,7 +81,12 @@ import {
   type ContinuableKind,
   type OperationKind,
 } from '../git/operation';
-import { hasConflictMarkers } from '../git/conflict';
+import {
+  assertStillConflicted,
+  hasConflictMarkers,
+  takeConflictSide,
+} from '../git/conflict';
+import type { ConflictSideName } from '../git/commands/conflict';
 import {
   listWorktreeSummaries,
   removeWorktree,
@@ -570,6 +577,10 @@ export async function commitStaged(store: Store, options: CommitOptions): Promis
   if (root === null) return;
   await mutate(store, () => commit(root, options));
   await refreshCommits(store);
+  // Committed: whatever the autostash brought back is in history now, and the
+  // panel's "git staged your changes" is no longer true.
+  if (store.getState().keptAutostash !== null)
+    store.dispatch({ type: 'autostash/cleared' });
 }
 
 /**
@@ -760,11 +771,17 @@ export async function resolveConflict(
    * when it could not be taken then; the file is stamped at save instead.
    */
   stamp: string | null = null,
+  /**
+   * The versions the result was merged from. A marker-shaped line one of them
+   * already has is content — a Markdown heading underlined with seven `=` —
+   * and must not block the save of a correct resolution forever.
+   */
+  mergedFrom: string[] = [],
 ): Promise<boolean> {
   const root = currentRoot(store);
   if (root === null) return false;
 
-  if (hasConflictMarkers(contents)) {
+  if (hasConflictMarkers(contents, mergedFrom)) {
     store.dispatch({
       type: 'notice',
       notice: {
@@ -780,6 +797,9 @@ export async function resolveConflict(
     // markers, and the editor's refusals (its size limit, mixed line endings)
     // are about text it would *show*. Applying them here refused every
     // conflict in a file past 2 MB, though nothing of it is ever displayed.
+    // Resolved elsewhere while the screen was open — or before it opened — is
+    // not a file to write this resolution over.
+    await assertStillConflicted(root, path);
     const expect = stamp ?? (await stampWorktreeFile(root, path));
     await writeWorktreeFile(root, path, contents, expect);
     await stagePaths(root, [path]);
@@ -874,23 +894,100 @@ export async function fetchRemote(store: Store): Promise<boolean> {
  * wrong, while the working tree holds conflict markers and the user's changes
  * sit in a stash they were never told about. Reported as a warning naming it.
  */
-export async function pullCurrent(store: Store): Promise<boolean> {
+export async function pullCurrent(store: Store): Promise<PullOutcome | null> {
   const root = currentRoot(store);
-  if (root === null) return false;
+  if (root === null) return null;
 
   let outcome: PullOutcome | null = null;
   const ran = await operate(store, async () => {
     outcome = await pull(root);
   });
-  if (!ran) return false;
+  if (!ran) return null;
 
   if (outcome === 'autostash-conflicted') {
+    await rememberKeptAutostash(store, root);
     store.dispatch({
       type: 'notice',
       notice: { tone: 'warning', message: autostashConflictMessage('The pull finished') },
     });
   }
+  return outcome;
+}
+
+/**
+ * Remembers the stash git just kept for a conflicted autostash (see
+ * `keptAutostash` in the store). Best effort: failing to read it costs the
+ * one-click drop at the end, never the warning or the resolution itself.
+ */
+async function rememberKeptAutostash(store: Store, root: string): Promise<void> {
+  try {
+    const oid = await newestStashOid(root);
+    if (oid !== null) store.dispatch({ type: 'autostash/kept', oid });
+  } catch {
+    // The stash list panel still shows the entry; the user can drop it there.
+  }
+}
+
+/**
+ * Ends a conflicted autostash once every file is resolved: puts the changes
+ * back as uncommitted work and drops the stash entry that held them.
+ */
+export async function finishKeptAutostash(
+  store: Store,
+  confirmationReason: string,
+): Promise<boolean> {
+  const root = currentRoot(store);
+  const oid = store.getState().keptAutostash;
+  if (root === null || oid === null) return false;
+  if (store.getState().operation.kind !== null) {
+    // A plain `reset` deletes MERGE_HEAD and its kin: finishing here would
+    // silently end a merge in progress. The panel is not shown then; this is
+    // the second lock on the same door.
+    store.dispatch({
+      type: 'notice',
+      notice: {
+        tone: 'error',
+        message:
+          'An operation is in progress, so the autostash was not touched. Finish or abort it first.',
+      },
+    });
+    return false;
+  }
+
+  let dropped = false;
+  const ran = await operate(store, async () => {
+    ({ dropped } = await finishAutostash(root, oid, userConfirmed(confirmationReason)));
+  });
+  if (!ran) return false;
+  store.dispatch({ type: 'autostash/cleared' });
+  store.dispatch({
+    type: 'notice',
+    notice: {
+      tone: 'info',
+      message: dropped
+        ? `Your changes are back as uncommitted work, and the autostash (${oid.slice(0, 10)}) was dropped. Until git prunes it, "git stash apply ${oid.slice(0, 10)}" brings it back.`
+        : 'Your changes are back as uncommitted work. The autostash was already gone from the stash list.',
+    },
+  });
   return true;
+}
+
+/**
+ * Resolves a conflicted file by keeping one side whole — the way out for a
+ * binary, a file that is not UTF-8, or one the line-by-line screen refuses.
+ */
+export async function resolveConflictWithSide(
+  store: Store,
+  path: string,
+  side: ConflictSideName,
+  sidePresent: boolean,
+  confirmationReason: string,
+): Promise<boolean> {
+  const root = currentRoot(store);
+  if (root === null) return false;
+  return operate(store, () =>
+    takeConflictSide(root, path, side, sidePresent, userConfirmed(confirmationReason)),
+  );
 }
 
 /**
@@ -924,6 +1021,7 @@ export async function pullMergeCurrent(
       },
     });
   } else if (outcome === 'autostash-conflicted') {
+    await rememberKeptAutostash(store, root);
     store.dispatch({
       type: 'notice',
       notice: { tone: 'warning', message: autostashConflictMessage('The pull finished') },
@@ -1405,6 +1503,7 @@ export async function rebaseBranchOnto(
   if (!ran) return false;
 
   if (outcome === 'autostash-conflicted') {
+    await rememberKeptAutostash(store, root);
     store.dispatch({
       type: 'notice',
       notice: {
