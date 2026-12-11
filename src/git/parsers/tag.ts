@@ -75,3 +75,33 @@ export function parseTags(stdout: string): Tag[] {
 
   return tags;
 }
+
+/**
+ * The object `ls-remote` output (from `buildRemoteTagLookupCommand`) gives for
+ * exactly `refs/tags/<name>`, or `null` when it lists no such ref.
+ *
+ * Each line is `<oid>\t<ref>`, and with `--refs` the oid is what the ref
+ * itself points at — the tag object for an annotated tag — so it compares
+ * directly with `Tag.object`. The oid is the point: a remote whose `v1.0` was
+ * moved by someone else has a *different* tag under the same name, and only
+ * the oid can tell them apart.
+ *
+ * Equality on the ref, not a suffix test: `ls-remote` matches its pattern by
+ * tail, so `refs/tags/nested/refs/tags/v1.0` comes back for `v1.0` too. The
+ * peeled `^{}` form is not a match either — `--refs` keeps it out, and a
+ * server that sends it anyway has also sent the plain line.
+ */
+export function remoteTagObject(stdout: string, name: string): string | null {
+  const wanted = `refs/tags/${name}`;
+  for (const line of stdout.split('\n')) {
+    const [oid, ref] = line.replace(/\r$/, '').split('\t');
+    if (
+      ref === wanted &&
+      oid !== undefined &&
+      /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(oid)
+    ) {
+      return oid;
+    }
+  }
+  return null;
+}

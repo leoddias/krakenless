@@ -21,8 +21,11 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildDeleteTagCommand, buildTagListCommand } from './commands/tag';
-import { buildDeleteRemoteTagCommand } from './commands/remote';
-import { parseTags } from './parsers/tag';
+import {
+  buildDeleteRemoteTagCommand,
+  buildRemoteTagLookupCommand,
+} from './commands/remote';
+import { parseTags, remoteTagObject } from './parsers/tag';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -213,5 +216,60 @@ describe('deleting a tag on a remote, against real git', () => {
 
     expect(code).toBe(0);
     expect(output).toMatch(/deleting a non-existent ref/i);
+  });
+});
+
+describe('asking a remote whether it still has a tag, against real git', () => {
+  function lookup(name: string): string | null {
+    const { output, code } = run(mine, buildRemoteTagLookupCommand('origin', name).args);
+    if (code !== 0) throw new Error(`ls-remote failed: ${output}`);
+    return remoteTagObject(output, name);
+  }
+
+  it('sees a pushed tag after the local one is deleted, and not after the remote one is', () => {
+    git(mine, ['tag', '--annotate', '--message', 'about v3.0', 'v3.0']);
+    git(mine, ['push', '--quiet', 'origin', 'refs/tags/v3.0:refs/tags/v3.0']);
+    // The object as the tag list reads it — the annotated tag object, which
+    // is what the comparison after the delete is made against.
+    const object = listTags(mine).find((tag) => tag.name === 'v3.0')?.object;
+    expect(git(mine, ['cat-file', '-t', object ?? ''])).toBe('tag');
+
+    git(mine, ['tag', '--delete', 'v3.0']);
+    expect(lookup('v3.0')).toBe(object);
+
+    run(mine, buildDeleteRemoteTagCommand('origin', 'v3.0').args);
+    expect(lookup('v3.0')).toBeNull();
+  });
+
+  it('reports a different object when someone moved the tag on the remote', () => {
+    // The stale-tag case: `fetch` never moves a tag that is already here, so
+    // the local `v6.0` and origin's can name different objects.
+    git(mine, ['tag', 'v6.0']);
+    const mineObject = git(mine, ['rev-parse', 'refs/tags/v6.0']);
+    const other = commitFile(mine, 'later.txt', 'later\n');
+    git(mine, ['push', '--quiet', 'origin', `${other}:refs/tags/v6.0`]);
+
+    expect(lookup('v6.0')).toBe(other);
+    expect(lookup('v6.0')).not.toBe(mineObject);
+  });
+
+  it('does not see a tag that was never pushed, nor one that only shares its tail', () => {
+    git(mine, ['tag', 'local-only']);
+    git(mine, ['tag', 'old/refs/tags/v4.0']);
+    git(mine, [
+      'push',
+      '--quiet',
+      'origin',
+      'refs/tags/old/refs/tags/v4.0:refs/tags/old/refs/tags/v4.0',
+    ]);
+
+    expect(lookup('local-only')).toBeNull();
+    expect(lookup('v4.0')).toBeNull();
+  });
+
+  it('does not take a branch of the same name for the tag', () => {
+    git(mine, ['switch', '--quiet', '--create', 'v5.0']);
+    git(mine, ['push', '--quiet', 'origin', 'v5.0']);
+    expect(lookup('v5.0')).toBeNull();
   });
 });

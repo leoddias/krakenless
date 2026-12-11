@@ -13,6 +13,7 @@ import {
   buildPullMergeCommand,
   buildDeleteRemoteBranchCommand,
   buildDeleteRemoteTagCommand,
+  buildRemoteTagLookupCommand,
   buildPushCommand,
   buildPushTagCommand,
   buildRemoteListCommand,
@@ -37,7 +38,7 @@ import { autostashConflictedIn } from './autostash';
 import { approve, type Confirmation } from './confirm';
 import { classifyFailure, GitError } from './errors';
 import { parseBranches, parseRemotes, parseStashes } from './parsers/branch';
-import { parseTags } from './parsers/tag';
+import { parseTags, remoteTagObject as parseRemoteTagObject } from './parsers/tag';
 import { parseRefSnapshot, type RefSnapshot } from './parsers/refsnapshot';
 import { runGit } from './runner';
 import type { Branch, Remote, StashEntry, Tag } from './types';
@@ -228,6 +229,24 @@ export async function deleteRemoteTag(
   return /deleting a non-existent ref/i.test(`${output.stdout}\n${output.stderr}`)
     ? 'nothing-there'
     : 'deleted';
+}
+
+/**
+ * The object `remote` has under `refs/tags/<tag>`, asked of the server itself,
+ * or `null` when it has no such tag.
+ *
+ * Git keeps no remote-tracking refs for tags, so nothing local can answer this:
+ * a tag fetched once looks the same here whether the server still has it or
+ * not — or has moved it. Read-only, and used to decide whether to *offer* the
+ * remote delete after a local one, never to perform it.
+ */
+export async function remoteTagObject(
+  repo: string,
+  remote: string,
+  tag: string,
+): Promise<string | null> {
+  const output = await runGit(repo, buildRemoteTagLookupCommand(remote, tag), SAFE);
+  return parseRemoteTagObject(output.stdout, tag);
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   pullMerge,
   push,
   pushTag,
+  remoteTagObject,
 } from './refs';
 import { userConfirmed } from './confirm';
 import { GitError } from './errors';
@@ -21,6 +22,7 @@ import {
   buildPullMergeCommand,
   buildPushCommand,
   buildPushTagCommand,
+  buildRemoteTagLookupCommand,
 } from './commands/remote';
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -424,6 +426,64 @@ describe('deleteRemoteTag', () => {
     await expect(
       deleteRemoteTag('C:/repo', 'origin', 'v1.0', userConfirmed('delete v1.0')),
     ).resolves.toBe('deleted');
+  });
+});
+
+describe('buildRemoteTagLookupCommand', () => {
+  it('asks the server for exactly that tag, read-only', () => {
+    const command = buildRemoteTagLookupCommand('origin', 'v1.0');
+    expect(command.args).toEqual([
+      'ls-remote',
+      '--tags',
+      '--refs',
+      '--',
+      'origin',
+      'refs/tags/v1.0',
+    ]);
+    expect(command.destructive).not.toBe(true);
+    // Short: it only decides whether to offer a follow-up question.
+    expect(command.timeoutMs).toBe(15_000);
+    expect(isDestructive(command.args)).toBe(false);
+  });
+
+  it('refuses a remote or a tag that would read as an option', () => {
+    expect(() => buildRemoteTagLookupCommand('--upload-pack=evil', 'v1.0')).toThrow(
+      GitError,
+    );
+    expect(() => buildRemoteTagLookupCommand('origin', '-v1.0')).toThrow(GitError);
+  });
+});
+
+describe('remoteTagObject', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it('returns the object the server has under the tag', async () => {
+    invoke.mockResolvedValue(raw({ stdout: `${'a'.repeat(40)}\trefs/tags/v1.0\n` }));
+    await expect(remoteTagObject('C:/repo', 'origin', 'v1.0')).resolves.toBe(
+      'a'.repeat(40),
+    );
+    expect(invoke.mock.calls[0]?.[1].args).toEqual([
+      'ls-remote',
+      '--tags',
+      '--refs',
+      '--',
+      'origin',
+      'refs/tags/v1.0',
+    ]);
+  });
+
+  it('is null when the server lists nothing', async () => {
+    invoke.mockResolvedValue(raw());
+    await expect(remoteTagObject('C:/repo', 'origin', 'v1.0')).resolves.toBeNull();
+  });
+
+  it('propagates a failed lookup instead of guessing', async () => {
+    invoke.mockResolvedValue(
+      raw({ code: 128, stderr: 'fatal: could not read from remote' }),
+    );
+    await expect(remoteTagObject('C:/repo', 'origin', 'v1.0')).rejects.toThrow(GitError);
   });
 });
 

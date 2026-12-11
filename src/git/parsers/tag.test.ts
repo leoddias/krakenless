@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseTags } from './tag';
+import { parseTags, remoteTagObject } from './tag';
 import { GitError } from '../errors';
 
 const COMMIT = 'a'.repeat(40);
@@ -120,5 +120,43 @@ describe('parseTags', () => {
         `${record(['refs/tags/v1.0', '', 'commit', '', '2026-09-19T10:00:00+00:00', ''])}\n`,
       ),
     ).toThrow(GitError);
+  });
+});
+
+describe('remoteTagObject', () => {
+  it('returns the object the exact tag ref points at', () => {
+    expect(remoteTagObject(`${TAGOBJ}\trefs/tags/v1.0\n`, 'v1.0')).toBe(TAGOBJ);
+  });
+
+  it('reads CRLF line endings', () => {
+    expect(remoteTagObject(`${COMMIT}\trefs/tags/v1.0\r\n`, 'v1.0')).toBe(COMMIT);
+  });
+
+  it('is null for empty output — the remote does not have it', () => {
+    expect(remoteTagObject('', 'v1.0')).toBeNull();
+  });
+
+  it('ignores a ref that only ends with the tag, which ls-remote tail-matches', () => {
+    expect(
+      remoteTagObject(`${COMMIT}\trefs/tags/old/refs/tags/v1.0\n`, 'v1.0'),
+    ).toBeNull();
+  });
+
+  it('does not take the peeled line, or a longer name, for the tag', () => {
+    expect(remoteTagObject(`${COMMIT}\trefs/tags/v1.0^{}\n`, 'v1.0')).toBeNull();
+    expect(remoteTagObject(`${COMMIT}\trefs/tags/v1.0.1\n`, 'v1.0')).toBeNull();
+  });
+
+  it('picks the plain line when a server sends the peeled one too', () => {
+    const stdout = `${TAGOBJ}\trefs/tags/v1.0\n${COMMIT}\trefs/tags/v1.0^{}\n`;
+    expect(remoteTagObject(stdout, 'v1.0')).toBe(TAGOBJ);
+  });
+
+  it('never matches a branch of the same name', () => {
+    expect(remoteTagObject(`${COMMIT}\trefs/heads/v1.0\n`, 'v1.0')).toBeNull();
+  });
+
+  it('refuses a line whose first column is not an oid', () => {
+    expect(remoteTagObject(`garbage\trefs/tags/v1.0\n`, 'v1.0')).toBeNull();
   });
 });

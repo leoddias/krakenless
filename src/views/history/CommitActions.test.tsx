@@ -730,6 +730,146 @@ describe('deleting a branch from the row it is on', () => {
   });
 });
 
+describe('deleting a tag from the row it is on', () => {
+  const TAG_ROW = [{ kind: 'tag' as const, name: 'v1.0' }];
+  /** The annotated tag object the local `v1.0` names, as the tag list read it. */
+  const TAG_OBJECT = 'b'.repeat(40);
+
+  /** Answers `ls-remote` as a server holding `object` under the tag, or nothing. */
+  function remoteHas(object: string | null): void {
+    invoke.mockImplementation((_command: string, payload: { args: string[] }) =>
+      Promise.resolve(
+        payload.args[0] === 'ls-remote' && object !== null
+          ? raw(`${object}\trefs/tags/v1.0\n`)
+          : raw(),
+      ),
+    );
+  }
+
+  /** The history with the tag list read, so the deleted tag's object is known. */
+  function renderTagged(): Store {
+    const store = renderHistory({ refs: TAG_ROW });
+    act(() => {
+      store.dispatch({
+        type: 'tags/loaded',
+        tags: [
+          {
+            name: 'v1.0',
+            oid: OID,
+            object: TAG_OBJECT,
+            annotated: true,
+            date: '2026-08-17T12:00:00+00:00',
+            subject: 'release',
+          },
+        ],
+      });
+    });
+    return store;
+  }
+
+  function lookedUp(): boolean {
+    return invoke.mock.calls.some(
+      (call) => call[0] === 'git_run' && (call[1].args as string[])[0] === 'ls-remote',
+    );
+  }
+
+  async function deleteLocally(): Promise<void> {
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Delete tag v1\.0$/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete Tag' }));
+    });
+  }
+
+  it('then asks about the copy origin still has, and deletes it only when told', async () => {
+    remoteHas(TAG_OBJECT);
+    const store = renderTagged();
+
+    await deleteLocally();
+
+    expect(ran('tag', '--delete', 'v1.0')).toBe(true);
+    expect(lookedUp()).toBe(true);
+    expect(
+      screen.getByRole('dialog', { name: 'Also delete tag "v1.0" on origin?' }),
+    ).toBeTruthy();
+    expect(ran('push', '--progress', 'origin', '--delete', 'refs/tags/v1.0')).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete on origin' }));
+    });
+    expect(ran('push', '--progress', 'origin', '--delete', 'refs/tags/v1.0')).toBe(true);
+    // The way back pushes the object that was deleted here — the same one
+    // origin had, which is why the question was asked at all.
+    expect(store.getState().notice?.undoHint).toBe(
+      `git push origin ${TAG_OBJECT}:refs/tags/v1.0`,
+    );
+  });
+
+  it('asks nothing when origin\u2019s v1.0 is a different tag', async () => {
+    // Somebody moved it upstream: deleting "the copy" would take theirs.
+    remoteHas('c'.repeat(40));
+    renderTagged();
+
+    await deleteLocally();
+
+    expect(ran('tag', '--delete', 'v1.0')).toBe(true);
+    expect(lookedUp()).toBe(true);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('asks nothing more when origin does not have the tag', async () => {
+    remoteHas(null);
+    renderTagged();
+
+    await deleteLocally();
+
+    expect(ran('tag', '--delete', 'v1.0')).toBe(true);
+    expect(lookedUp()).toBe(true);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('looks nowhere when the tag list is unread, with nothing to compare', async () => {
+    remoteHas(TAG_OBJECT);
+    renderHistory({ refs: TAG_ROW });
+
+    await deleteLocally();
+
+    expect(ran('tag', '--delete', 'v1.0')).toBe(true);
+    expect(lookedUp()).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('asks no remote when the local delete fails', async () => {
+    invoke.mockImplementation((_command: string, payload: { args: string[] }) =>
+      Promise.resolve(
+        payload.args[0] === 'tag'
+          ? { ...raw(), code: 1, stderr: "error: tag 'v1.0' not found." }
+          : raw(),
+      ),
+    );
+    renderTagged();
+
+    await deleteLocally();
+
+    expect(lookedUp()).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('asks nothing more, and looks nowhere, in a repository with no remote', async () => {
+    remoteHas(TAG_OBJECT);
+    const store = renderTagged();
+    act(() => {
+      store.dispatch({ type: 'remotes/loaded', remotes: [] });
+    });
+
+    await deleteLocally();
+
+    expect(ran('tag', '--delete', 'v1.0')).toBe(true);
+    expect(lookedUp()).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
 describe('the copy items', () => {
   it('copies the full sha, not the abbreviation on screen', async () => {
     const writeText = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);

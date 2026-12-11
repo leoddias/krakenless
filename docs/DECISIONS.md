@@ -2228,3 +2228,29 @@ dropped from the stash list by hand. Keep-a-side is destructive to the
 marked-up file on disk (the other side stays in its commit), so it always asks.
 Lossy text is display-only everywhere, with no patch built from it and no editor
 opened on it.
+
+## ADR-0071 — Deleting a tag locally offers to delete it on the remote that still has it
+**Date:** 2026-12-11 · **Status:** accepted
+**Decision:** After a local tag delete succeeds — refs panel or a commit row's
+menu — the app asks the preferred remote (`origin`, else the first; the rule
+the tag menu uses) whether it still has the tag, with
+`git ls-remote --tags --refs -- <remote> refs/tags/<name>` matched exactly, and
+only if the remote's tag names the *same object* the deleted one did asks a
+second, separately confirmed question to delete it there. The remote and the
+object are captured before the local delete. No question when there is no
+remote, the tag list was unread (nothing to compare), the remote's tag is a
+different object, the local delete failed, or the lookup failed — the lookup's failure is silent, since the local
+delete already succeeded and said so.
+**Why:** "Quando deletar uma tag local, se ela tiver origin, perguntar se
+deseja excluir em origin também." The tag mirror of ADR-0066. A live lookup
+because git keeps no remote-tracking refs for tags: a fetched tag looks the
+same here whether the server still has it or not, so asking blind would offer
+deletes of tags that were never pushed. Rejected: a checkbox on the local
+question — it would commit to a remote delete before knowing the remote has
+the tag. Rejected: matching by name alone — `fetch` never moves a tag that is
+already here, so a local tag goes stale when someone moves it upstream, and the
+offer would then delete their tag with a recovery hint for the stale one.
+**Consequences:** A network round trip after every local tag delete in a
+repository with a remote, capped at 15 s; the dialog stays busy while it runs. Offline, the
+follow-up is simply not offered; the tag menu still has "Delete tag on
+<remote>".

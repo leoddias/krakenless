@@ -29,6 +29,7 @@ import {
   removeRemoteTag,
   removeStash,
   removeTag,
+  tagStillOnRemote,
   restoreStash,
   selectCommit,
   switchTo,
@@ -153,6 +154,8 @@ interface TagDeletion {
   /** The remote this goes to, or `null` for the local delete. */
   remote: string | null;
   root: string;
+  /** Said above the question when it follows a local delete of the same tag. */
+  lead?: string;
 }
 
 type StashActionKind = 'apply' | 'pop' | 'drop';
@@ -215,6 +218,7 @@ export function RefsView(): ReactNode {
 
   const branchList = useAppState((state) => state.branches);
   const worktreeList = useAppState((state) => state.worktrees);
+  const remoteList = useAppState((state) => state.remotes);
 
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const [remoteDeletion, setRemoteDeletion] = useState<RemoteDeletion | null>(null);
@@ -480,6 +484,9 @@ export function RefsView(): ReactNode {
     }
 
     if (remote === null) {
+      // Picked before the delete, by the rule the tag menu uses, so the
+      // follow-up names the remote the menu would have offered.
+      const candidate = preferredRemote(remoteList);
       const [ok, cause] = await perform(() =>
         removeTag(store, tag.name, deleteTagQuestion(tag.name), tagRestoreCommand(tag)),
       );
@@ -487,10 +494,34 @@ export function RefsView(): ReactNode {
         // The object id is in the sentence, not only in the notice's undo hint:
         // a tag has no reflog, so once both have gone the only route left is
         // `git fsck --dangling`, and a notice lives ten seconds (ADR-0051).
+        // Said before the lookup, which is a network round trip.
         setOutcome({
           text: `Deleted tag "${tag.name}", which pointed at ${tag.object.slice(0, 12)}.`,
           root: pending.root,
         });
+        // Locked again while the lookup is out, so the panel takes no other
+        // question meanwhile; one asked in the moment between the two locks
+        // keeps its place (the `current === null` guard below).
+        const [onRemote] =
+          candidate === null
+            ? [false]
+            : await perform(() =>
+                tagStillOnRemote(store, candidate, tag.name, tag.object),
+              );
+        // The remote still has it, and that copy is usually the next thing the
+        // user wants gone. Offered, never done: a second confirmed question.
+        if (onRemote && candidate !== null && stillCurrent(pending.root)) {
+          setTagDeletion((current) =>
+            current === null
+              ? {
+                  tag,
+                  remote: candidate,
+                  root: pending.root,
+                  lead: `"${tag.name}" is deleted here. ${candidate} still has it.`,
+                }
+              : current,
+          );
+        }
         return;
       }
       setFailure({
@@ -2191,6 +2222,9 @@ function TagDeleteConfirmation({
         trapTab(event);
       }}
     >
+      {deletion.lead !== undefined && (
+        <p className={styles.noticeText}>{deletion.lead}</p>
+      )}
       <strong className={styles.noticeTitle}>
         {remote === null
           ? deleteTagQuestion(tag.name)

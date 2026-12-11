@@ -10,6 +10,14 @@ import type { GitCommand } from '../types';
  */
 const NETWORK_TIMEOUT_MS = 300_000;
 
+/**
+ * The tag lookup's own, much shorter limit. It only decides whether to *offer*
+ * a follow-up question after a delete that already succeeded, and a dialog
+ * held busy for five minutes on a network that drops packets is worse than
+ * the question not being asked.
+ */
+const TAG_LOOKUP_TIMEOUT_MS = 15_000;
+
 /** Lists remotes with both URLs, one line per direction. */
 export function buildRemoteListCommand(): GitCommand {
   return { args: ['remote', '--verbose'] };
@@ -219,6 +227,32 @@ export function buildDeleteRemoteTagCommand(remote: string, tag: string): GitCom
     args: ['push', '--progress', assertRefName(remote), '--delete', `refs/tags/${name}`],
     destructive: true,
     timeoutMs: NETWORK_TIMEOUT_MS,
+  };
+}
+
+/**
+ * Asks a remote whether it has one tag, without fetching anything.
+ *
+ * Read-only: `ls-remote` lists what the server advertises and writes nothing
+ * here. `--refs` leaves out the peeled `^{}` line an annotated tag adds, and
+ * the pattern is fully qualified, but `ls-remote` matches patterns by their
+ * *tail* — `refs/tags/v1.0` also matches `refs/tags/old/refs/tags/v1.0` — so
+ * the parser keeps only the exact ref. The `--` ends the options before the
+ * remote, so the remote can never be read as a flag even if a check upstream
+ * ever let one through.
+ */
+export function buildRemoteTagLookupCommand(remote: string, tag: string): GitCommand {
+  const name = assertRefName(tag);
+  return {
+    args: [
+      'ls-remote',
+      '--tags',
+      '--refs',
+      '--',
+      assertRefName(remote),
+      `refs/tags/${name}`,
+    ],
+    timeoutMs: TAG_LOOKUP_TIMEOUT_MS,
   };
 }
 

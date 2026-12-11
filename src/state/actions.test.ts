@@ -11,6 +11,7 @@ import {
   removeRemoteTag,
   removeStash,
   removeTag,
+  tagStillOnRemote,
   removeWorktreeAt,
   resolveConflict,
   rewordHeadCommit,
@@ -56,6 +57,7 @@ const listBranches = vi.hoisted(() => vi.fn());
 const listStashes = vi.hoisted(() => vi.fn());
 const listTags = vi.hoisted(() => vi.fn());
 const deleteTagFn = vi.hoisted(() => vi.fn());
+const remoteTagObjectFn = vi.hoisted(() => vi.fn());
 const deleteRemoteTagFn = vi.hoisted(() => vi.fn());
 const fetchRemoteFn = vi.hoisted(() => vi.fn());
 const readRefSnapshot = vi.hoisted(() => vi.fn());
@@ -95,6 +97,7 @@ vi.mock('../git/refs', () => ({
   listStashes,
   listTags,
   deleteTag: deleteTagFn,
+  remoteTagObject: remoteTagObjectFn,
   deleteRemoteTag: deleteRemoteTagFn,
   fetch: fetchRemoteFn,
   readRefSnapshot,
@@ -1474,6 +1477,54 @@ describe('removeTag — the name goes, the way back is kept', () => {
 
     await expect(removeTag(store, 'v1.0', 'reason', null)).resolves.toBe(false);
     expect(store.getState().notice).toMatchObject({ tone: 'error' });
+  });
+});
+
+describe('tagStillOnRemote — whether to offer the remote delete too', () => {
+  const OBJECT = 'b'.repeat(40);
+
+  it('is true when the remote has the same object under the tag', async () => {
+    remoteTagObjectFn.mockResolvedValue(OBJECT);
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(tagStillOnRemote(store, 'origin', 'v1.0', OBJECT)).resolves.toBe(true);
+    expect(remoteTagObjectFn).toHaveBeenLastCalledWith('C:/repos/app', 'origin', 'v1.0');
+  });
+
+  it('is false when the remote has a different tag under that name', async () => {
+    // Somebody moved it upstream; offering the delete would take *their* tag.
+    remoteTagObjectFn.mockResolvedValue('c'.repeat(40));
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(tagStillOnRemote(store, 'origin', 'v1.0', OBJECT)).resolves.toBe(false);
+  });
+
+  it('is false when the remote has no such tag', async () => {
+    remoteTagObjectFn.mockResolvedValue(null);
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+
+    await expect(tagStillOnRemote(store, 'origin', 'v1.0', OBJECT)).resolves.toBe(false);
+  });
+
+  it('is false, and raises no error, when the remote cannot be reached', async () => {
+    remoteTagObjectFn.mockRejectedValue(new GitError('command-failed', 'could not read'));
+    const store = createStore();
+    await openRepo(store, 'C:/repos/app');
+    const before = store.getState().notice;
+
+    await expect(tagStillOnRemote(store, 'origin', 'v1.0', OBJECT)).resolves.toBe(false);
+    expect(store.getState().notice).toBe(before);
+  });
+
+  it('is false with no repository open', async () => {
+    remoteTagObjectFn.mockClear();
+    await expect(tagStillOnRemote(createStore(), 'origin', 'v1.0', OBJECT)).resolves.toBe(
+      false,
+    );
+    expect(remoteTagObjectFn).not.toHaveBeenCalled();
   });
 });
 

@@ -31,6 +31,7 @@ import {
   removeRemoteTag,
   removeStash,
   removeTag,
+  tagStillOnRemote,
   resetBranchTo,
   restoreStash,
   revertCommitOnHead,
@@ -374,6 +375,9 @@ export function CommitActions({
         // back by naming its tag object. `null` when the list has not been read
         // — the delete still happens, without a way back being promised.
         const known = tagNamed(action.name);
+        // Decided now, like the local branch after a remote delete: the remote
+        // list could change while the question is up.
+        const remote = tagRemote;
         setDialog({
           kind: 'confirm',
           title: `Delete tag "${action.name}"?`,
@@ -381,36 +385,38 @@ export function CommitActions({
           detail: deleteTagDetail(known === null ? null : tagRestoreCommand(known)),
           confirmLabel: 'Delete Tag',
           danger: true,
-          run: (reason) =>
-            removeTag(
+          // After the local delete, ask the remote whether it still has the
+          // same tag — git keeps no remote-tracking tags to read that from —
+          // and hand the answer to `escalate` as the remote's name. With the
+          // tag list unread there is no object to compare, so nothing is
+          // offered: a same-named tag elsewhere may be somebody else's.
+          run: async (reason) => {
+            const deleted = await removeTag(
               store,
               action.name,
               reason,
               known === null ? null : tagRestoreCommand(known),
-            ),
+            );
+            if (!deleted || remote === null || known === null) return null;
+            return (await tagStillOnRemote(store, remote, action.name, known.object))
+              ? remote
+              : null;
+          },
+          escalate: (result) =>
+            typeof result === 'string'
+              ? remoteTagDialog(
+                  action.name,
+                  result,
+                  known,
+                  `Also delete tag "${action.name}" on ${result}?`,
+                )
+              : null,
         });
         return;
       }
-      case 'delete-remote-tag': {
-        const ref = { remote: action.remote, tag: action.tag };
-        const known = tagNamed(action.tag);
-        setDialog({
-          kind: 'confirm',
-          title: `Delete tag "${action.tag}" on ${action.remote}?`,
-          question: deleteRemoteTagQuestion(ref),
-          detail: deleteRemoteTagDetail(action.remote),
-          confirmLabel: `Delete on ${action.remote}`,
-          danger: true,
-          run: (reason) =>
-            removeRemoteTag(
-              store,
-              ref,
-              reason,
-              known === null ? null : remoteTagDeleteRecovery(ref, known.object),
-            ),
-        });
+      case 'delete-remote-tag':
+        setDialog(remoteTagDialog(action.tag, action.remote, tagNamed(action.tag)));
         return;
-      }
       case 'delete-remote-branch': {
         const ref = { remote: action.remote, branch: action.branch };
         const local = localBranchAfterRemoteDelete(
@@ -448,6 +454,34 @@ export function CommitActions({
         return;
     }
   };
+
+  /**
+   * The question a remote tag delete asks, and what it runs. Asked from the
+   * menu, or after a local delete when the remote still has the tag.
+   */
+  function remoteTagDialog(
+    tag: string,
+    remote: string,
+    known: Tag | null,
+    title = `Delete tag "${tag}" on ${remote}?`,
+  ): ConfirmDialog {
+    const ref = { remote, tag };
+    return {
+      kind: 'confirm',
+      title,
+      question: deleteRemoteTagQuestion(ref),
+      detail: deleteRemoteTagDetail(remote),
+      confirmLabel: `Delete on ${remote}`,
+      danger: true,
+      run: (reason) =>
+        removeRemoteTag(
+          store,
+          ref,
+          reason,
+          known === null ? null : remoteTagDeleteRecovery(ref, known.object),
+        ),
+    };
+  }
 
   /**
    * The question a stash action asks, and what it runs.

@@ -54,6 +54,7 @@ import {
   dropStash,
   deleteRemoteTag,
   deleteTag,
+  remoteTagObject,
   listBranches,
   listRemotes,
   listStashes,
@@ -1342,6 +1343,36 @@ export async function removeTag(
     });
   }
   return deleted;
+}
+
+/**
+ * Whether a remote still has *this* tag — the same object `object` the local
+ * one named — for offering its delete there after the local one (the tag
+ * analogue of ADR-0066's follow-up question; ADR-0071).
+ *
+ * The object is compared, not only the name: a local tag goes stale whenever
+ * someone moves it upstream (`fetch` never moves a tag that is already here),
+ * and offering to delete "the copy origin still has" would then delete
+ * somebody else's tag, with a recovery hint that pushes back the stale one.
+ *
+ * `false` on any failure — offline, no credentials, a remote that is gone —
+ * and silently: the local delete already succeeded and said so. The cost is
+ * only that the question is not asked; the tag menu still offers the remote
+ * delete by hand.
+ */
+export async function tagStillOnRemote(
+  store: Store,
+  remote: string,
+  name: string,
+  object: string,
+): Promise<boolean> {
+  const root = currentRoot(store);
+  if (root === null) return false;
+  try {
+    return (await remoteTagObject(root, remote, name)) === object;
+  } catch {
+    return false;
+  }
 }
 
 /**

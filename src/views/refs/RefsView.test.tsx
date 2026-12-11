@@ -12,6 +12,7 @@ import {
   removeRemoteTag,
   removeStash,
   removeTag,
+  tagStillOnRemote,
   restoreStash,
   selectCommit,
   switchTo,
@@ -31,6 +32,7 @@ vi.mock('../../state/actions', () => ({
   removeRemoteBranch: vi.fn(),
   removeTag: vi.fn(),
   removeRemoteTag: vi.fn(),
+  tagStillOnRemote: vi.fn(),
   pushTagTo: vi.fn(),
   restoreStash: vi.fn(),
   removeStash: vi.fn(),
@@ -46,6 +48,7 @@ const removeBranchMock = vi.mocked(removeBranch);
 const removeRemoteBranchMock = vi.mocked(removeRemoteBranch);
 const removeTagMock = vi.mocked(removeTag);
 const removeRemoteTagMock = vi.mocked(removeRemoteTag);
+const tagStillOnRemoteMock = vi.mocked(tagStillOnRemote);
 const pushTagToMock = vi.mocked(pushTagTo);
 const restoreStashMock = vi.mocked(restoreStash);
 const removeStashMock = vi.mocked(removeStash);
@@ -174,6 +177,7 @@ beforeEach(() => {
   refreshTagsMock.mockReset().mockResolvedValue(undefined);
   removeTagMock.mockReset().mockResolvedValue(true);
   removeRemoteTagMock.mockReset().mockResolvedValue('deleted');
+  tagStillOnRemoteMock.mockReset().mockResolvedValue(false);
   pushTagToMock.mockReset().mockResolvedValue(true);
 });
 
@@ -1746,6 +1750,65 @@ describe('the tag list', () => {
       'Delete tag "v2.0"?',
       `git update-ref refs/tags/v2.0 ${'b'.repeat(40)}`,
     );
+  });
+
+  it('after a local delete, asks about the copy origin still has', async () => {
+    removeTagMock.mockResolvedValue(true);
+    tagStillOnRemoteMock.mockResolvedValue(true);
+    const store = renderTags();
+    await click(within(region('Tags')).getByRole('button', { name: 'Delete tag v2.0' }));
+
+    await click(screen.getByRole('button', { name: 'Delete Tag' }));
+
+    expect(tagStillOnRemoteMock).toHaveBeenCalledWith(
+      store,
+      'origin',
+      'v2.0',
+      'b'.repeat(40),
+    );
+    // Asked, never done: the remote delete waits for its own answer.
+    expect(removeRemoteTagMock).not.toHaveBeenCalled();
+    const question = dialog();
+    expect(question).toHaveTextContent('origin still has it');
+    expect(question).toHaveTextContent('for everyone who uses that remote');
+
+    await click(screen.getByRole('button', { name: 'Delete on origin' }));
+
+    expect(removeRemoteTagMock).toHaveBeenCalledWith(
+      store,
+      { remote: 'origin', tag: 'v2.0' },
+      'Delete tag "v2.0" from origin — for everyone who uses that remote?',
+      `git push origin ${'b'.repeat(40)}:refs/tags/v2.0`,
+    );
+  });
+
+  it('asks nothing more when origin does not have the tag', async () => {
+    removeTagMock.mockResolvedValue(true);
+    tagStillOnRemoteMock.mockResolvedValue(false);
+    renderTags();
+    await click(within(region('Tags')).getByRole('button', { name: 'Delete tag v2.0' }));
+
+    await click(screen.getByRole('button', { name: 'Delete Tag' }));
+
+    expect(tagStillOnRemoteMock).toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('does not ask a remote when the local delete failed', async () => {
+    removeTagMock.mockResolvedValue(false);
+    renderTags();
+    await click(within(region('Tags')).getByRole('button', { name: 'Delete tag v2.0' }));
+    await click(screen.getByRole('button', { name: 'Delete Tag' }));
+    expect(tagStillOnRemoteMock).not.toHaveBeenCalled();
+  });
+
+  it('does not look for a remote copy in a repository with no remote', async () => {
+    removeTagMock.mockResolvedValue(true);
+    renderTags([V2, V1], []);
+    await click(within(region('Tags')).getByRole('button', { name: 'Delete tag v2.0' }));
+    await click(screen.getByRole('button', { name: 'Delete Tag' }));
+    expect(tagStillOnRemoteMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
   it('cancels without deleting anything', async () => {
