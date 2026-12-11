@@ -9,6 +9,11 @@
 - **Phase:** v0.1 feature-complete. Every buildable item in `docs/ROADMAP.md`
   M0–M5 is checked off; the only open item is the dogfood gate, which is two
   weeks of use, not code.
+- **Deleting a tag locally offers its delete on origin** (2026-12-11,
+  ADR-0071): only when the remote's tag is the same object (`remoteTagObject`,
+  `tagStillOnRemote`), as a separate confirmed question. Open: the remote
+  delete itself has no lease, so a tag moved between the lookup and the answer
+  would still go (safety review m2). Not used by hand in the running app.
 - **A worktree can be removed from its WIP row, and every finished-branch
   delete offers the next one** (2026-10-23, ADR-0065, ADR-0066): right-click a
   worktree's WIP row for Open Worktree / Copy path / Remove worktree…. Remove is
@@ -215,6 +220,15 @@
 
 ## Released
 
+- **v0.20.0-alpha** (2026-12-11): published as Latest. Deleting a tag locally
+  offers to delete it on the preferred remote (ADR-0071): after `tag --delete`
+  succeeds, `ls-remote --tags --refs -- <remote> refs/tags/<name>` (15 s cap)
+  is matched exactly, and only if the remote's oid equals the deleted tag's
+  object does a second confirmed question offer the remote delete — refs panel
+  (`runTagDelete`, with a lead line) and commit menu (`escalate`). Silent when
+  offline, no remote, tag list unread, or a different object upstream.
+  Manifests and landing page verified on 0.20.0; not used by hand in the
+  running app, and the update swap is unproven.
 - **v0.19.1-alpha** (2026-12-01): published as Latest. Conflicts never strand
   the user (ADR-0070, which supersedes ADR-0015 and ADR-0031 in part). A pull
   whose autostash conflicts (exit 0, no MERGE_HEAD, stash kept, clean files
@@ -414,6 +428,13 @@
   until `buildPushCommand` emits a `<local>:<upstream>` refspec.
 
 ## Session log
+
+### 2026-12-11 — offer the remote tag delete after a local one; v0.20.0-alpha
+
+"Quando deletar uma tag local, se ela tiver origin, perguntar se deseja excluir
+em origin também. Faça uma release." ADR-0071. Safety review blocked the first
+cut (name-only match would delete a tag someone moved upstream); fixed by
+comparing the ls-remote oid with the deleted object. Shipped as v0.20.0-alpha.
 
 ### 2026-10-23 — remove a worktree, and offer the local delete after the remote one
 
